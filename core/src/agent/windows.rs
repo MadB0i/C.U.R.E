@@ -86,6 +86,7 @@ fn source_label(source: PersistenceSource) -> &'static str {
         PersistenceSource::IfeoDebugger => "IFEO debugger",
         PersistenceSource::AppInitDlls => "AppInit DLL",
         PersistenceSource::ComHijack => "COM registration",
+        PersistenceSource::FileHeuristic => "Heuristic file detection",
     }
 }
 

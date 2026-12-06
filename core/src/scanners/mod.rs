@@ -2,6 +2,7 @@ pub mod appinit;
 #[cfg(windows)]
 pub mod bootlogon;
 pub mod com;
+pub mod file_sweep;
 pub mod heuristics;
 pub mod ifeo;
 pub mod ntnative;

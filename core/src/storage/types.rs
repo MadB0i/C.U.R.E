@@ -313,6 +313,18 @@ pub struct ScanCoverage {
     pub volume_total_bytes: Option<u64>,
     pub volume_free_bytes: Option<u64>,
     pub volume_label: Option<String>,
+    /// Files carrying `FILE_ATTRIBUTE_HIDDEN` observed during the walk.
+    #[serde(default)]
+    pub hidden_files_seen: u64,
+    /// Files carrying `FILE_ATTRIBUTE_SYSTEM` observed during the walk.
+    #[serde(default)]
+    pub system_files_seen: u64,
+    /// Enumeration engine mode used (e.g. "Parallel Walk" or "NTFS MFT + Parallel Walk").
+    #[serde(default)]
+    pub scan_engine_mode: String,
+    /// Total MFT/USN records observed when elevated NTFS fast enumeration ran.
+    #[serde(default)]
+    pub mft_usn_entries: Option<u64>,
 }
 
 impl ScanCoverage {

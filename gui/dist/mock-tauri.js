@@ -832,7 +832,11 @@
         permission_denied_files: 0,
         reparse_points_skipped: 3,
         skipped_links: [],
-        locked_or_vanished: 1,
+        locked_or_vanished: partial ? 1 : 0,
+        hidden_files_seen: 4,
+        system_files_seen: 2,
+        scan_engine_mode: "Parallel Walk (Sample)",
+        mft_usn_entries: null,
         duration_ms: window.__CURE_MOCK_STORAGE_DELAY_MS,
         cancelled: false,
         volume_total_bytes: 512 * 1024 * MB,
@@ -853,6 +857,7 @@
       },
       duplicate_coverage: {
         files_considered: files.length,
+        fully_hashed: files.length,
         size_buckets: 4,
         partial_hash_groups: 2,
         full_hash_groups: 2,
@@ -1473,7 +1478,8 @@
     };
   }
 
-  async function runAutoScan() {
+  async function runAutoScan(options) {
+    window.__CURE_MOCK_SCAN_CANCELLED = false;
     scanRuns += 1;
     if (window.__CURE_MOCK_SCAN_ERROR)
       throw new Error(
@@ -1600,15 +1606,21 @@
       review.push({
         id: "threat-stealth-test",
         name: "cure_defender_bypass_test.bat",
-        source: "startup-folder",
+        source: "FileHeuristic",
         location: "C:\\Users\\MockUser\\AppData\\Local\\Temp\\cure_defender_bypass_test.bat",
-        command: "powershell -WindowStyle Hidden -EncodedCommand SGVsbG8gV29ybGQ=",
+        command: "C:\\Users\\MockUser\\AppData\\Local\\Temp\\cure_defender_bypass_test.bat",
         risk: "HighRisk",
         score: 95,
-        evidence: [{
-          category: "HeuristicDetection",
-          detail: "Obfuscated script dropper containing stealth execution patterns: -WindowStyle Hidden, -EncodedCommand",
-        }],
+        evidence: [
+          {
+            level: "Observed",
+            detail: "Obfuscated script dropper containing stealth execution patterns: -WindowStyle Hidden, -EncodedCommand",
+          },
+          {
+            level: "Observed",
+            detail: "Captured cradle: powershell -WindowStyle Hidden -EncodedCommand SGVsbG8gV29ybGQ=",
+          },
+        ],
       });
     }
     emit("scan-progress", { stage: "done", message: "Scan complete", count: (n + 1450) });
@@ -1623,6 +1635,7 @@
         "ms/item",
     );
 
+    const scanMode = (options && options.mode) || "quick";
     var result = {
       total: (n + 1450),
       high_risk_cleaned: [], // real backend never auto-cleans; review-only
@@ -1642,8 +1655,19 @@
         { area: "COM registrations", state: "Checked", detail: "0 entries" },
         { area: "Running processes", state: "Checked", detail: "15 enumerated" },
         { area: "Ransom indicators", state: "Checked", detail: "4 folders, 0 findings" },
+        {
+          area: "Deep & Hidden Files",
+          state: "Checked",
+          detail: "1,120 files (6 dot/hidden, 2 ADS)",
+        },
       ],
       elevated: false,
+      files_scanned: 1120,
+      hidden_files_seen: 6,
+      ads_streams_seen: 2,
+      hidden_processes_detected: 0,
+      scan_mode: scanMode,
+      cancelled: !!window.__CURE_MOCK_SCAN_CANCELLED,
     };
 
     if (window.__CURE_MOCK_COVERAGE)
@@ -2036,7 +2060,63 @@
             );
           }
           case "run_auto_scan":
-            return runAutoScan();
+            return runAutoScan(args && args.options);
+          case "cancel_auto_scan":
+            window.__CURE_MOCK_SCAN_CANCELLED = true;
+            return Promise.resolve();
+          case "pick_scan_folder":
+            return Promise.resolve(
+              (args && args.initialDir) || "C:\\Users\\MockUser\\Downloads",
+            );
+          case "quarantine_all_threats": {
+            const ids = (args && Array.isArray(args.ids)) ? args.ids : [];
+            const quarantined = [];
+            const skipped = [];
+            ids.forEach((qid) => {
+              const idStr = String(qid);
+              if (idStr.startsWith("proc-")) {
+                skipped.push(idStr);
+                return;
+              }
+              if (idStr === "threat-stealth-test") {
+                window.__CURE_MOCK_TEST_THREAT = false;
+              }
+              if (!__mockQuarantine.some((r) => r.id === idStr)) {
+                __mockQuarantine.push({
+                  id: idStr,
+                  name: idStr,
+                  source: "file-heuristic",
+                  original_path: STARTUP_DIR + idStr,
+                  quarantine_path: "C:\\cure-mock\\data\\quarantine\\" + idStr,
+                  archived_at: new Date().toISOString(),
+                  state: "Committed",
+                  file_size: 4096,
+                  sha256_hex: "bd5b914a3b5d21dc498e99fc5f766f4a56b4afcb03e482fd931a21c5b24c91da",
+                  acl_captured: true,
+                  security_notes: [],
+                });
+              }
+              quarantined.push(idStr);
+            });
+            return delay(250).then(() => ({
+              quarantined: quarantined,
+              manual_review_skipped: skipped,
+              errors: [],
+            }));
+          }
+          case "delete_quarantined_entry": {
+            const phrase = String((args && (args.confirmPhrase || args.confirm_phrase)) || "").trim();
+            if (phrase !== "DELETE") {
+              return Promise.reject(new Error("Confirmation phrase mismatch: type DELETE."));
+            }
+            const qid = String((args && args.id) || "");
+            const idx = __mockQuarantine.findIndex((r) => r.id === qid);
+            if (idx === -1) {
+              return Promise.reject(new Error("Quarantine entry not found."));
+            }
+            const removed = __mockQuarantine.splice(idx, 1)[0];
+            return delay(200).then(() => "Permanently purged " + removed.name);
+          }
           case "spawn_test_stealth_threat": {
             window.__CURE_MOCK_TEST_THREAT = true;
             return Promise.resolve("C:\\Users\\MockUser\\AppData\\Local\\Temp\\cure_defender_bypass_test.bat");
@@ -2056,6 +2136,9 @@
             const qid = String(
               args && args.id ? args.id : "mock-q-" + Date.now(),
             );
+            if (qid === "threat-stealth-test") {
+              window.__CURE_MOCK_TEST_THREAT = false;
+            }
             const qname = String(args && args.name ? args.name : "entry");
             if (!__mockQuarantine.some((r) => r.id === qid)) {
               __mockQuarantine.push({

@@ -69,6 +69,26 @@ enum Command {
         format: Option<String>,
         #[arg(long, help = "save output to file instead of stdout")]
         output: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "also run quick file heuristic sweep (Temp, Downloads, AppData)"
+        )]
+        files: bool,
+        #[arg(
+            long,
+            help = "run deep file heuristic sweep across user, ProgramData, hidden & ADS"
+        )]
+        deep: bool,
+        #[arg(
+            long = "path",
+            value_name = "DIR",
+            help = "scan custom folder or drive recursively (repeatable)"
+        )]
+        paths: Vec<PathBuf>,
+        #[arg(long, help = "skip dot-prefixed hidden directories during file sweep")]
+        no_hidden: bool,
+        #[arg(long, help = "skip NTFS Alternate Data Stream (ADS) inspection")]
+        no_ads: bool,
     },
     Diff,
     Quarantine {
@@ -310,7 +330,26 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
     }
     fs::create_dir_all(&paths.data_dir)?;
     match &cli.command {
-        Command::Scan { format, output } => cmd_scan(&paths, format.as_deref(), output.as_deref()),
+        Command::Scan {
+            format,
+            output,
+            files,
+            deep,
+            paths: scan_paths,
+            no_hidden,
+            no_ads,
+        } => cmd_scan(
+            &paths,
+            format.as_deref(),
+            output.as_deref(),
+            CliSweepArgs {
+                include_files: *files,
+                deep: *deep,
+                custom_paths: scan_paths,
+                include_hidden_dirs: !*no_hidden,
+                scan_ads: !*no_ads,
+            },
+        ),
         Command::Diff => cmd_diff(&paths),
         Command::Quarantine { id, yes, dry_run } => cmd_quarantine(&paths, id, *yes, *dry_run),
         Command::Undo { id } => cmd_undo(&paths, id),
@@ -619,11 +658,27 @@ fn summarize(scored: &[ScoredEntry]) -> (usize, usize, usize) {
     (high, susp, safe)
 }
 
+struct CliSweepArgs<'a> {
+    include_files: bool,
+    deep: bool,
+    custom_paths: &'a [PathBuf],
+    include_hidden_dirs: bool,
+    scan_ads: bool,
+}
+
 fn cmd_scan(
     paths: &ResolvedPaths,
     format: Option<&str>,
     output: Option<&Path>,
+    sweep_args: CliSweepArgs<'_>,
 ) -> Result<(), Box<dyn Error>> {
+    let CliSweepArgs {
+        include_files,
+        deep,
+        custom_paths,
+        include_hidden_dirs,
+        scan_ads,
+    } = sweep_args;
     use std::time::Instant;
 
     let format_clean = format.map(|s| s.to_ascii_lowercase());
@@ -686,6 +741,26 @@ fn cmd_scan(
         }
     }
 
+    let mut sweep_summary: Option<scanners::file_sweep::SweepReport> = None;
+    if include_files || deep || !custom_paths.is_empty() {
+        let mode = if !custom_paths.is_empty() {
+            scanners::file_sweep::SweepMode::Custom
+        } else if deep {
+            scanners::file_sweep::SweepMode::Deep
+        } else {
+            scanners::file_sweep::SweepMode::Quick
+        };
+        let mut sweep_opts = scanners::file_sweep::SweepOptions::for_mode(mode);
+        sweep_opts.custom_roots = custom_paths.to_vec();
+        sweep_opts.include_hidden_dirs = include_hidden_dirs;
+        sweep_opts.scan_ads = scan_ads;
+        sweep_opts.rules_dir = Some(paths.data_dir.join("rules"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let report = scanners::file_sweep::run_sweep(&sweep_opts, &cancel, |_| {});
+        scored.extend(report.findings.clone());
+        sweep_summary = Some(report);
+    }
+
     let score_ms = t_score.elapsed().as_millis();
 
     if let Some(ref fmt) = format_clean {
@@ -735,6 +810,21 @@ fn cmd_scan(
     );
     if let Some(skipped) = skipped_note(&collected) {
         println!("skipped: {skipped} (inaccessible — elevate to compare)");
+    }
+    if let Some(ref sw) = sweep_summary {
+        println!(
+            "file sweep   : {} files ({} hidden, {} ADS streams) across {} dirs in {} ms{}",
+            sw.files_scanned,
+            sw.hidden_files_seen,
+            sw.ads_streams_seen,
+            sw.dirs_scanned,
+            sw.duration_ms,
+            if sw.permission_denied_dirs > 0 {
+                format!(" [INCOMPLETE: {} denied dirs]", sw.permission_denied_dirs)
+            } else {
+                String::new()
+            }
+        );
     }
     println!("timing: collect {collect_ms} ms, score {score_ms} ms");
 
@@ -878,7 +968,7 @@ session (re-run with --yes, or use --dry-run to preview)"
         }
     }
     match found.entry.source {
-        PersistenceSource::StartupFolder => {
+        PersistenceSource::StartupFolder | PersistenceSource::FileHeuristic => {
             let record = quarantine::quarantine_entry(&paths.data_dir, &found.entry)?;
             println!("moved: {}", record.original_path.display());
             println!("to   : {}", record.quarantine_path.display());
@@ -976,7 +1066,9 @@ fn print_manual_guidance(found: &ScoredEntry) {
             );
             println!("  2. remove the value in regedit (or reg delete) only after backup");
         }
-        PersistenceSource::StartupFolder | PersistenceSource::ScheduledTask => {
+        PersistenceSource::StartupFolder
+        | PersistenceSource::ScheduledTask
+        | PersistenceSource::FileHeuristic => {
             println!(
                 "  unexpected file-backed source reached manual guidance; use `cure quarantine {}`",
                 found.entry.id
@@ -2606,6 +2698,55 @@ mod tests {
         )
         .is_ok());
         assert!(out_json.exists());
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn test_cli_scan_custom_path_detects_dot_dir_dropper() {
+        let temp = std::env::temp_dir().join(format!(
+            "cure_cli_sweep_{}_{}",
+            std::process::id(),
+            cure_core::agent::now_unix()
+        ));
+        let target_dot_dir = temp.join("dropzone").join(".hidden_stage");
+        fs::create_dir_all(&target_dot_dir).unwrap();
+        let dropper = target_dot_dir.join("evil_loader.ps1");
+        fs::write(
+            &dropper,
+            "powershell -NoProfile -WindowStyle Hidden -EncodedCommand SGVsbG8gV29ybGQ=\n",
+        )
+        .unwrap();
+
+        let paths = ResolvedPaths {
+            data_dir: temp.join("data"),
+            startup_root: temp.join("startup"),
+            tasks_root: temp.join("tasks"),
+        };
+        fs::create_dir_all(&paths.data_dir).unwrap();
+        fs::create_dir_all(&paths.startup_root).unwrap();
+        fs::create_dir_all(&paths.tasks_root).unwrap();
+
+        let out_json = temp.join("scan_out.json");
+        let custom = [temp.join("dropzone")];
+        let res = cmd_scan(
+            &paths,
+            Some("json"),
+            Some(&out_json),
+            CliSweepArgs {
+                include_files: true,
+                deep: false,
+                custom_paths: &custom,
+                include_hidden_dirs: true,
+                scan_ads: true,
+            },
+        );
+        assert!(res.is_ok(), "cmd_scan failed: {res:?}");
+        let body = fs::read_to_string(&out_json).unwrap();
+        assert!(
+            body.contains("evil_loader.ps1"),
+            "expected dot-dir script dropper in JSON report, got: {body}"
+        );
 
         let _ = fs::remove_dir_all(&temp);
     }

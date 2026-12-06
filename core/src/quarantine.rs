@@ -441,17 +441,37 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "unnamed.bin".to_string());
-    let destination = quarantine_dir(data_dir).join(format!("{}_{}", entry.id, file_name));
+    let mut records = load_records(data_dir)?;
+    let mut archive_id = entry.id.clone();
+    let mut destination = quarantine_dir(data_dir).join(format!("{}_{}", archive_id, file_name));
     if destination.exists() {
-        // Never silently overwrite a quarantine slot: a leftover here means
-        // an interrupted earlier run (see reconcile/list_orphans).
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!(
-                "quarantine slot occupied: {} (orphaned file from an interrupted run?)",
-                destination.display()
-            ),
-        ));
+        if records.contains_key(&archive_id) {
+            // Same deterministic entry ID already holds a tracked quarantine record
+            // (e.g. a previously quarantined dropper path was re-created). Assign a
+            // versioned slot instead of blocking remediation or overwriting the prior copy.
+            let mut seq = 2u32;
+            loop {
+                let candidate_id = format!("{}-{}", entry.id, seq);
+                let candidate_dest =
+                    quarantine_dir(data_dir).join(format!("{}_{}", candidate_id, file_name));
+                if !records.contains_key(&candidate_id) && !candidate_dest.exists() {
+                    archive_id = candidate_id;
+                    destination = candidate_dest;
+                    break;
+                }
+                seq += 1;
+            }
+        } else {
+            // Never silently overwrite an untracked quarantine slot: a leftover here
+            // is an orphan from an interrupted run or squatter (see reconcile/list_orphans).
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "quarantine slot occupied: {} (orphaned file from an interrupted run?)",
+                    destination.display()
+                ),
+            ));
+        }
     }
 
     let security = crate::acl::capture(&original);
@@ -459,7 +479,7 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
     let sha256_hex = crate::hash_intel::sha256_file_hex(&original);
 
     let record = QuarantineRecord {
-        id: entry.id.clone(),
+        id: archive_id,
         name: entry.name.clone(),
         source: entry.source.tag().to_string(),
         original_path: original.clone(),
@@ -474,7 +494,6 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
 
     // Step 1 — durable intent BEFORE touching the file. If this save fails,
     // nothing moved and nothing is recorded: return as-is.
-    let mut records = load_records(data_dir)?;
     records.insert(record.id.clone(), record.clone());
     save_records(data_dir, &records)?;
 
@@ -660,6 +679,66 @@ fn restore(record: &QuarantineRecord) -> io::Result<Vec<String>> {
         ),
     }
     Ok(notes)
+}
+
+/// Permanently remove an item that is ALREADY safely archived in quarantine.
+///
+/// Never deletes arbitrary paths on disk: verifies the record is `Committed`
+/// and that `quarantine_path` lives directly under `data_dir/quarantine/` and
+/// is not a reparse point before removing the archived payload and updating
+/// `records.json`.
+pub fn delete_quarantined(data_dir: &Path, id: &str) -> io::Result<QuarantineRecord> {
+    let _ = reconcile(data_dir);
+
+    let mut records = load_records(data_dir)?;
+    let Some(record) = records.remove(id) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no quarantine record for id {id}"),
+        ));
+    };
+    if !matches!(record.state, RecordState::Committed) {
+        records.insert(record.id.clone(), record);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("quarantine record for id {id} is not committed"),
+        ));
+    }
+
+    let q_dir = quarantine_dir(data_dir);
+    let q_dir_norm = normalize_rooted(&q_dir).trim_end_matches('/').to_string() + "/";
+    let target_norm = normalize_rooted(&record.quarantine_path);
+    if !target_norm.starts_with(&q_dir_norm) {
+        records.insert(record.id.clone(), record);
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to delete path outside the quarantine directory",
+        ));
+    }
+
+    if let Ok(md) = fs::symlink_metadata(&record.quarantine_path) {
+        if is_reparse_point(&md) {
+            records.insert(record.id.clone(), record);
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to delete symlink or reparse point inside quarantine",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let mut perms = md.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(&record.quarantine_path, perms);
+        }
+        if let Err(err) = fs::remove_file(&record.quarantine_path) {
+            records.insert(record.id.clone(), record);
+            return Err(err);
+        }
+    }
+
+    save_records(data_dir, &records)?;
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -1228,5 +1307,48 @@ mod tests {
         let rec = quarantine_entry(data.path(), &entry).expect("quarantine should succeed");
         assert!(!malware_file.exists());
         assert!(rec.quarantine_path.exists());
+    }
+
+    #[test]
+    fn delete_quarantined_removes_archived_file_and_record() {
+        let data = tempdir().unwrap();
+        let user_land = tempdir().unwrap();
+        let (entry, original) = setup_entry(user_land.path(), "dropper.ps1");
+
+        let rec = quarantine_entry(data.path(), &entry).unwrap();
+        assert!(!original.exists());
+        assert!(rec.quarantine_path.is_file());
+
+        let deleted = delete_quarantined(data.path(), &entry.id).unwrap();
+        assert_eq!(deleted.id, entry.id);
+        assert!(!rec.quarantine_path.exists());
+        assert!(list_records(data.path()).is_empty());
+
+        let err = delete_quarantined(data.path(), &entry.id).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn re_quarantining_redropped_path_allocates_versioned_slot() {
+        let user_land = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let (entry, original) = setup_entry(user_land.path(), "dropper.bat");
+
+        let first = quarantine_entry(data.path(), &entry).unwrap();
+        assert_eq!(first.id, entry.id);
+
+        // Simulate the same malicious path being re-dropped while the first
+        // archived copy is still safely held inside quarantine.
+        fs::write(&original, b"second payload").unwrap();
+        let second = quarantine_entry(data.path(), &entry).unwrap();
+        assert_ne!(second.id, first.id);
+        assert!(second.id.starts_with(&format!("{}-", entry.id)));
+        assert!(first.quarantine_path.is_file());
+        assert!(second.quarantine_path.is_file());
+        assert_eq!(fs::read(&first.quarantine_path).unwrap(), payload());
+        assert_eq!(
+            fs::read(&second.quarantine_path).unwrap(),
+            b"second payload"
+        );
     }
 }

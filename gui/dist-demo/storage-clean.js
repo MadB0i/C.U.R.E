@@ -29,10 +29,22 @@
     lastScan: null,
     isScanning: false,
     consumers: [],
+    allConsumers: [],
+    hiddenConsumers: [],
     leftovers: [],
+    depthMode: "quick",
+    customFolder: "",
+    activeFilter: "all",
   };
 
   const els = {};
+
+  function isDotOrHiddenPath(p, hiddenFlag) {
+    if (hiddenFlag) return true;
+    const norm = String(p || "").replace(/\//g, "\\");
+    const parts = norm.split("\\");
+    return parts.some((seg) => seg.length > 1 && seg.startsWith(".")) || /\\appdata\\/i.test(norm);
+  }
 
   function cacheEls() {
     els.catComp = document.getElementById("sm-cat-companion");
@@ -42,6 +54,25 @@
     els.cancelBtn = document.getElementById("sm-scan-cancel");
     els.progressBar = document.getElementById("sm-progress-bar");
     els.phaseTicker = document.getElementById("sm-phase-ticker");
+
+    // Options & Filter Bar
+    els.modeQuick = document.getElementById("sm-mode-quick");
+    els.modeDeep = document.getElementById("sm-mode-deep");
+    els.pickFolderBtn = document.getElementById("sm-pick-folder-btn");
+    els.customRootChip = document.getElementById("sm-custom-root-chip");
+    els.customRootText = document.getElementById("sm-custom-root-text");
+    els.customRootClear = document.getElementById("sm-custom-root-clear");
+    els.filterBar = document.getElementById("sm-filter-bar");
+
+    // Coverage & Duplicates
+    els.coverageStrip = document.getElementById("sm-coverage-strip");
+    els.covBadge = document.getElementById("sm-cov-badge");
+    els.covSummary = document.getElementById("sm-cov-summary");
+    els.covMeta = document.getElementById("sm-cov-meta");
+    els.dupesSection = document.getElementById("sm-duplicates-section");
+    els.dupesSubtitle = document.getElementById("sm-dupes-subtitle");
+    els.dupesBadge = document.getElementById("sm-dupes-badge");
+    els.dupesList = document.getElementById("sm-dupes-list");
 
     // KPI Cards
     els.kpiCapacityVal = document.getElementById("sm-kpi-capacity-val");
@@ -62,6 +93,30 @@
     els.leftoversList = document.getElementById("sm-leftovers-list");
   }
 
+  function updateScanTargetButton() {
+    if (!els.scanBtnText) return;
+    if (state.customFolder) {
+      const leaf = state.customFolder.split(/[\\/]/).filter(Boolean).pop() || state.customFolder;
+      els.scanBtnText.textContent = "Scan Folder (" + leaf + ")";
+    } else {
+      els.scanBtnText.textContent = "Scan Selected Drive (" + state.selectedDrive + ")";
+    }
+  }
+
+  function setDepthMode(mode) {
+    state.depthMode = mode === "deep" ? "deep" : "quick";
+    if (els.modeQuick) {
+      const active = state.depthMode === "quick";
+      els.modeQuick.classList.toggle("is-active", active);
+      els.modeQuick.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (els.modeDeep) {
+      const active = state.depthMode === "deep";
+      els.modeDeep.classList.toggle("is-active", active);
+      els.modeDeep.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
   async function loadDrives() {
     try {
       const roots = await invoke("storage_available_roots", {});
@@ -77,6 +132,7 @@
       ];
       renderDrives();
       updateCapacityKPI();
+      loadMftGeometry(state.selectedDrive);
     } catch (e) {
       console.warn("Failed to load drives via storage_available_roots:", e);
       state.drives = [
@@ -84,6 +140,7 @@
       ];
       renderDrives();
       updateCapacityKPI();
+      loadMftGeometry(state.selectedDrive);
     }
   }
 
@@ -129,14 +186,15 @@
 
       card.addEventListener("click", function () {
         state.selectedDrive = drive.path;
+        state.customFolder = "";
+        if (els.customRootChip) els.customRootChip.classList.add("hidden");
         document.querySelectorAll(".sm-drive-card").forEach(function (c) {
           c.classList.remove("is-selected");
         });
         card.classList.add("is-selected");
-        if (els.scanBtnText) {
-          els.scanBtnText.textContent = "Scan Selected Drive (" + drive.path + ")";
-        }
+        updateScanTargetButton();
         updateCapacityKPI();
+        loadMftGeometry(drive.path);
       });
 
       els.drivesGrid.appendChild(card);
@@ -280,29 +338,44 @@
 
     let scan = null;
     try {
+      const rootsToScan = state.customFolder ? [state.customFolder] : [state.selectedDrive];
+      const isDeep = state.depthMode === "deep";
+      if (els.phaseTicker && state.customFolder) {
+        els.phaseTicker.textContent = "Measuring custom folder " + state.customFolder + "…";
+      }
       scan = await invoke("storage_scan", {
-        depth: "quick",
-        roots: [state.selectedDrive],
-        findDuplicates: false,
-        findAbandoned: false,
+        depth: state.depthMode,
+        roots: rootsToScan,
+        findDuplicates: isDeep,
+        findAbandoned: isDeep,
       });
       state.lastScan = scan;
       if (els.progressBar) els.progressBar.style.width = "100%";
-      if (els.phaseTicker) els.phaseTicker.textContent = "Scan complete — highest space consumers and leftovers updated!";
-      
-      const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
-      if (timerText) timerText.textContent = "COMPLETED IN " + elapsedSec + "s";
-      if (timerDot) timerDot.classList.remove("is-active");
-      if (scannerFilepath) {
-        const totalFiles = (scan.files && scan.files.length) || liveFilesSeen;
-        scannerFilepath.textContent = "SCAN COMPLETE · " + (totalFiles ? totalFiles.toLocaleString() + " FILES VERIFIED" : "ALL SECTORS CHECKED");
+      if (els.phaseTicker) {
+        els.phaseTicker.textContent = scan && scan.coverage && scan.coverage.cancelled
+          ? "Drive scan cancelled — showing partial measured totals."
+          : "Scan complete — space consumers, hidden metrics, and leftovers updated.";
       }
 
+      const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
+      if (timerText) {
+        timerText.textContent = scan && scan.coverage && scan.coverage.cancelled
+          ? "CANCELLED AT " + elapsedSec + "s"
+          : "COMPLETED IN " + elapsedSec + "s";
+      }
+      if (timerDot) timerDot.classList.remove("is-active");
+      if (scannerFilepath) {
+        const totalFiles = (scan && scan.coverage && scan.coverage.files_seen) || (scan.files && scan.files.length) || liveFilesSeen;
+        scannerFilepath.textContent = "SCAN COMPLETE · " + (totalFiles ? totalFiles.toLocaleString() + " FILES INDEXED" : "ALL SECTORS CHECKED");
+      }
+
+      renderStorageCoverage(scan);
       renderHighestConsumers(scan);
+      renderDuplicates(scan);
       await loadLeftovers(scan);
       await loadDrives(); // Refresh drive free space figures
       if (sensorStage) sensorStage.classList.remove("is-scanning");
-      if (conduitStatus) conduitStatus.textContent = "SECTORS AUDITED · " + state.selectedDrive;
+      if (conduitStatus) conduitStatus.textContent = "SECTORS AUDITED · " + (state.customFolder || state.selectedDrive);
     } catch (err) {
       console.error("Storage scan error:", err);
       if (els.phaseTicker) els.phaseTicker.textContent = "Scan stopped: " + err;
@@ -313,12 +386,139 @@
         unlistenProgress();
       }
       clearInterval(timerInterval);
+      clearInterval(tickerInterval);
       if (els.scanBtn) els.scanBtn.disabled = false;
-      if (els.cancelBtn) els.cancelBtn.classList.add("hidden");
+      if (els.cancelBtn) {
+        els.cancelBtn.classList.add("hidden");
+        els.cancelBtn.disabled = false;
+      }
       if (timerDot) timerDot.classList.remove("is-active");
       const sel = state.drives.find((d) => d.path === state.selectedDrive);
       updateOculusActiveDrive(sel);
     }
+  }
+
+  function renderStorageCoverage(scan) {
+    if (!els.coverageStrip) return;
+    if (!scan || !scan.coverage) {
+      els.coverageStrip.classList.add("hidden");
+      return;
+    }
+    const cov = scan.coverage;
+    const isCancelled = !!cov.cancelled;
+    const isIncomplete =
+      isCancelled ||
+      (cov.completeness && !String(cov.completeness).toLowerCase().startsWith("complete")) ||
+      (cov.permission_denied_dirs || 0) > 0 ||
+      (cov.permission_denied_files || 0) > 0 ||
+      (cov.locked_or_vanished || 0) > 0;
+
+    els.coverageStrip.classList.remove("hidden");
+    if (els.covBadge) {
+      els.covBadge.classList.remove("is-complete", "is-incomplete");
+      if (isCancelled) {
+        els.covBadge.textContent = "CANCELLED · INCOMPLETE";
+        els.covBadge.classList.add("is-incomplete");
+      } else if (isIncomplete) {
+        els.covBadge.textContent = "INCOMPLETE COVERAGE";
+        els.covBadge.classList.add("is-incomplete");
+      } else {
+        els.covBadge.textContent = "MEASUREMENT COMPLETE";
+        els.covBadge.classList.add("is-complete");
+      }
+    }
+
+    if (els.covSummary) {
+      const mode = cov.scan_engine_mode || "Parallel Walk";
+      const filesTxt = (cov.files_seen || 0).toLocaleString() + " files";
+      const dirsTxt = (cov.dirs_seen || 0).toLocaleString() + " dirs";
+      const mftTxt = cov.mft_usn_entries ? " · NTFS MFT/USN: " + cov.mft_usn_entries.toLocaleString() + " records" : "";
+      els.covSummary.textContent = `${mode} · ${filesTxt} across ${dirsTxt}${mftTxt}`;
+    }
+
+    if (els.covMeta) {
+      const metaParts = [
+        `${(cov.hidden_files_seen || 0).toLocaleString()} hidden`,
+        `${(cov.system_files_seen || 0).toLocaleString()} system`,
+        `${cov.permission_denied_dirs || 0} denied dirs`,
+        `${cov.reparse_points_skipped || 0} junctions skipped`,
+      ];
+      els.covMeta.textContent = metaParts.join(" · ");
+    }
+  }
+
+  function renderDuplicates(scan) {
+    if (!els.dupesSection || !els.dupesList) return;
+    if (!scan || state.depthMode !== "deep") {
+      els.dupesSection.classList.add("hidden");
+      return;
+    }
+
+    const sets = Array.isArray(scan.duplicates) ? scan.duplicates : [];
+    const dupCov = scan.duplicate_coverage || {};
+    els.dupesSection.classList.remove("hidden");
+    els.dupesList.replaceChildren();
+
+    if (els.dupesBadge) {
+      els.dupesBadge.textContent = `${sets.length} verified set${sets.length === 1 ? "" : "s"}`;
+    }
+    if (els.dupesSubtitle) {
+      const hashed = (dupCov.fully_hashed || 0).toLocaleString();
+      const reclaim = fmtBytes(scan.duplicate_reclaimable_bytes || 0);
+      els.dupesSubtitle.textContent = `${reclaim} reclaimable across ${hashed} SHA-256 verified files (reparse/oversize skipped safely)`;
+    }
+
+    if (sets.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "sm-leftovers-empty";
+      empty.textContent = `No byte-identical duplicate files found among ${(dupCov.files_considered || 0).toLocaleString()} files considered.`;
+      els.dupesList.appendChild(empty);
+      return;
+    }
+
+    sets.slice(0, 20).forEach(function (set) {
+      const card = document.createElement("div");
+      card.className = "sm-dupe-set-card";
+
+      const head = document.createElement("div");
+      head.className = "sm-dupe-set-head";
+      head.innerHTML = `
+        <span class="sm-badge-type sm-badge-dupe">${fmtBytes(set.size_allocated)} × ${set.copies ? set.copies.length : 0} COPIES</span>
+        <span class="sm-dupe-sha">SHA-256: <code>${(set.sha256 || "").slice(0, 16)}…</code></span>
+        <span class="sm-dupe-reclaim">${fmtBytes(set.reclaimable_bytes || 0)} reclaimable</span>
+      `;
+      card.appendChild(head);
+
+      const copiesWrap = document.createElement("div");
+      copiesWrap.className = "sm-dupe-copies";
+      (set.copies || []).forEach(function (c) {
+        const cRow = document.createElement("div");
+        cRow.className = "sm-dupe-copy-row";
+
+        const badge = document.createElement("span");
+        badge.className = c.is_kept_candidate ? "sm-copy-keep" : "sm-copy-extra";
+        badge.textContent = c.is_kept_candidate ? "KEEP" : "COPY";
+
+        const pathEl = document.createElement("span");
+        pathEl.className = "sm-consumer-path";
+        pathEl.textContent = c.path;
+        pathEl.title = c.path;
+
+        const revealBtn = document.createElement("button");
+        revealBtn.type = "button";
+        revealBtn.className = "sm-btn-reveal";
+        revealBtn.textContent = "Reveal";
+        revealBtn.addEventListener("click", function () {
+          invoke("storage_reveal", { path: c.path }).catch(function () {});
+        });
+
+        cRow.append(badge, pathEl, revealBtn);
+        copiesWrap.appendChild(cRow);
+      });
+
+      card.appendChild(copiesWrap);
+      els.dupesList.appendChild(card);
+    });
   }
 
   function renderHighestConsumers(scan) {
@@ -337,7 +537,6 @@
       return !(p === "c:" || p === "c:/" || p === "d:" || p === "d:/" || p.endsWith("/windows") || p.endsWith("/system32"));
     });
 
-    // 1. Sort candidate folders by size descending; if sizes equal, pick shallower path
     const candidateFolders = folders.slice().sort(function (a, b) {
       const bSize = b.size_allocated || b.size_logical || 0;
       const aSize = a.size_allocated || a.size_logical || 0;
@@ -345,7 +544,6 @@
       return (a.path || "").length - (b.path || "").length;
     });
 
-    // 2. Select top-level folders: strictly filter out any folder that is inside an already accepted folder
     const topLevelFolders = [];
     const topLevelNorms = [];
 
@@ -361,8 +559,9 @@
       }
     });
 
-    // 3. Process candidate files: filter out any file sitting inside an already accepted folder
-    const candidateFiles = (scan.large_files || scan.files || []);
+    const candidateFiles = (scan.large_files && scan.large_files.length)
+      ? scan.large_files
+      : (scan.files || []);
     const topLevelFiles = [];
 
     candidateFiles.forEach(function (fi) {
@@ -376,11 +575,11 @@
       }
     });
 
-    // 4. Combine top-level folders & standalone files
     const items = [];
     topLevelFolders.forEach(function (f) {
       items.push({
         isFolder: true,
+        isHidden: isDotOrHiddenPath(f.path, false),
         id: f.id || f.path,
         path: f.path,
         name: f.name || f.path.split(/[\\/]/).pop(),
@@ -391,6 +590,7 @@
     topLevelFiles.forEach(function (fi) {
       items.push({
         isFolder: false,
+        isHidden: isDotOrHiddenPath(fi.path, fi.is_hidden),
         id: fi.path,
         path: fi.path,
         name: fi.name || fi.path.split(/[\\/]/).pop(),
@@ -398,12 +598,61 @@
       });
     });
 
-    // Sort strictly descending by size
     items.sort(function (a, b) {
       return (b.bytes || 0) - (a.bytes || 0);
     });
 
-    state.consumers = items.slice(0, 45);
+    // Dedicated hidden pool (including hidden subfolders or large hidden files inside user folders)
+    const hiddenPoolMap = new Map();
+    rawFolders.forEach(function (f) {
+      if (isDotOrHiddenPath(f.path, false)) {
+        hiddenPoolMap.set(norm(f.path), {
+          isFolder: true,
+          isHidden: true,
+          id: f.id || f.path,
+          path: f.path,
+          name: f.name || f.path.split(/[\\/]/).pop(),
+          bytes: f.size_allocated || f.size_logical || 0,
+        });
+      }
+    });
+    (scan.files || []).forEach(function (fi) {
+      if (isDotOrHiddenPath(fi.path, fi.is_hidden)) {
+        const key = norm(fi.path);
+        if (!hiddenPoolMap.has(key)) {
+          hiddenPoolMap.set(key, {
+            isFolder: false,
+            isHidden: true,
+            id: fi.path,
+            path: fi.path,
+            name: fi.name || fi.path.split(/[\\/]/).pop(),
+            bytes: fi.size_allocated || fi.size_logical || 0,
+          });
+        }
+      }
+    });
+
+    state.allConsumers = items.slice(0, 60);
+    state.hiddenConsumers = Array.from(hiddenPoolMap.values())
+      .sort(function (a, b) {
+        return (b.bytes || 0) - (a.bytes || 0);
+      })
+      .slice(0, 45);
+
+    applyConsumerFilter();
+  }
+
+  function applyConsumerFilter() {
+    let list = state.allConsumers;
+    if (state.activeFilter === "folders") {
+      list = state.allConsumers.filter((it) => it.isFolder);
+    } else if (state.activeFilter === "files") {
+      list = state.allConsumers.filter((it) => !it.isFolder);
+    } else if (state.activeFilter === "hidden") {
+      list = state.hiddenConsumers;
+    }
+
+    state.consumers = list.slice(0, 45);
 
     if (els.consumersIdle) els.consumersIdle.classList.add("hidden");
     if (els.consumersList) els.consumersList.classList.remove("hidden");
@@ -411,31 +660,41 @@
 
     if (!state.consumers.length) {
       if (els.consumersBadge) els.consumersBadge.textContent = "0 items";
-      if (els.kpiConsumersVal) els.kpiConsumersVal.textContent = "0 GB";
-      if (els.kpiConsumersSub) els.kpiConsumersSub.textContent = "0 heavy items";
+      updateConsumersKPI();
       const empty = document.createElement("div");
       empty.className = "sm-leftovers-empty";
-      empty.textContent = "No large folders or files detected on " + state.selectedDrive;
+      empty.textContent = state.activeFilter === "hidden"
+        ? "No large hidden files or dot-folders detected in this scan."
+        : "No large folders or files detected in " + (state.customFolder || state.selectedDrive);
       els.consumersList.appendChild(empty);
       return;
     }
 
-    // Update KPI
     updateConsumersKPI();
+    renderConsumerRows();
+  }
 
-    const maxBytes = state.consumers[0].bytes || 1;
+  function renderConsumerRows() {
+    const maxBytes = (state.consumers[0] && state.consumers[0].bytes) || 1;
 
     state.consumers.forEach(function (item) {
       const row = document.createElement("div");
       row.className = "sm-consumer-item";
 
-      // Left: Badge + Name & Path
       const left = document.createElement("div");
       left.className = "sm-consumer-left";
 
       const badge = document.createElement("span");
       badge.className = "sm-badge-type " + (item.isFolder ? "sm-badge-folder" : "sm-badge-file");
       badge.textContent = item.isFolder ? "FOLDER" : "FILE";
+      left.appendChild(badge);
+
+      if (item.isHidden) {
+        const hiddenBadge = document.createElement("span");
+        hiddenBadge.className = "sm-badge-type sm-badge-hidden";
+        hiddenBadge.textContent = "HIDDEN";
+        left.appendChild(hiddenBadge);
+      }
 
       const meta = document.createElement("div");
       meta.className = "sm-consumer-meta";
@@ -450,9 +709,8 @@
       path.title = item.path;
 
       meta.append(name, path);
-      left.append(badge, meta);
+      left.append(meta);
 
-      // Center: Capacity bar + Size
       const center = document.createElement("div");
       center.className = "sm-consumer-center";
 
@@ -470,7 +728,6 @@
 
       center.append(track, size);
 
-      // Right: 2 Direct Actions: Move to Drive... and Delete
       const actions = document.createElement("div");
       actions.className = "sm-consumer-actions";
 
@@ -501,7 +758,7 @@
         </svg>
         <span>Delete</span>
       `;
-      delBtn.title = "Permanently move to Windows Recycle Bin";
+      delBtn.title = "Safely move to Recycle Bin (with confirmation)";
       delBtn.addEventListener("click", function () {
         handleDeleteItem(item, row);
       });
@@ -792,10 +1049,75 @@
 
 function wire() {
     cacheEls();
+    setDepthMode(state.depthMode);
     loadDrives();
 
     if (window.CureCat && els.catComp) {
       window.CureCat.render(els.catComp, "idle");
+    }
+
+    if (els.modeQuick) {
+      els.modeQuick.addEventListener("click", () => setDepthMode("quick"));
+    }
+    if (els.modeDeep) {
+      els.modeDeep.addEventListener("click", () => setDepthMode("deep"));
+    }
+
+    if (els.pickFolderBtn) {
+      els.pickFolderBtn.addEventListener("click", async () => {
+        try {
+          const picked = await invoke("pick_scan_folder", {
+            initialDir: state.customFolder || state.selectedDrive || null,
+          });
+          if (picked && String(picked).trim()) {
+            state.customFolder = String(picked).trim();
+            if (els.customRootText) {
+              els.customRootText.textContent = state.customFolder;
+              els.customRootText.title = state.customFolder;
+            }
+            if (els.customRootChip) els.customRootChip.classList.remove("hidden");
+            updateScanTargetButton();
+            if (els.phaseTicker) {
+              els.phaseTicker.textContent = "Custom target set: " + state.customFolder;
+            }
+          }
+        } catch (err) {
+          if (els.phaseTicker) els.phaseTicker.textContent = "Folder picker cancelled: " + err;
+        }
+      });
+    }
+
+    if (els.customRootClear) {
+      els.customRootClear.addEventListener("click", () => {
+        state.customFolder = "";
+        if (els.customRootChip) els.customRootChip.classList.add("hidden");
+        updateScanTargetButton();
+      });
+    }
+
+    if (els.filterBar) {
+      els.filterBar.querySelectorAll(".sm-filter-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.getAttribute("data-sm-filter") || "all";
+          state.activeFilter = key;
+          els.filterBar.querySelectorAll(".sm-filter-btn").forEach((b) => {
+            b.classList.toggle("is-active", b === btn);
+          });
+          if (state.lastScan) applyConsumerFilter();
+        });
+      });
+    }
+
+    if (els.cancelBtn) {
+      els.cancelBtn.addEventListener("click", async () => {
+        els.cancelBtn.disabled = true;
+        if (els.phaseTicker) els.phaseTicker.textContent = "Cancelling storage scan cleanly…";
+        try {
+          await invoke("storage_cancel");
+        } catch (err) {
+          console.warn("Cancel storage scan error:", err);
+        }
+      });
     }
 
     if (els.scanBtn) {

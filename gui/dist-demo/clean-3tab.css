@@ -5124,3 +5124,924 @@
   background: rgba(16, 185, 129, 0.12);
   box-shadow: 0 0 10px rgba(16, 185, 129, 0.2);
 }
+
+
+/* ==========================================================================
+   ADVANCED SCAN SCOPE, QUARANTINE VAULT, COVERAGE HONESTY & LIGHT THEME
+   ========================================================================== */
+
+.vr-scope-bar,
+.sm-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+.vr-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  flex-wrap: wrap;
+}
+
+.vr-mode-pill {
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.vr-mode-pill:hover {
+  color: #f8fafc;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.vr-mode-pill.is-active {
+  background: rgba(14, 165, 233, 0.24);
+  color: #e0f2fe;
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.vr-pick-folder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.16);
+  color: #c7d2fe;
+  border: 1px solid rgba(129, 140, 248, 0.35);
+  cursor: pointer;
+}
+
+.vr-pick-folder-btn:hover {
+  background: rgba(99, 102, 241, 0.28);
+  color: #ffffff;
+}
+
+.vr-custom-path-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.42);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  font-family: var(--font-mono, monospace);
+}
+
+.vr-custom-path-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vr-chip-clear {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.vr-toggle-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vr-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  cursor: pointer;
+}
+
+.vr-cancel-btn {
+  background: rgba(244, 63, 94, 0.15) !important;
+  color: #fda4af !important;
+  border-color: rgba(244, 63, 94, 0.45) !important;
+}
+
+.vr-q-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.25);
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Telemetry status colors without hardcoded inline styles */
+.vr-accent-warn {
+  color: #fb7185;
+}
+.vr-accent-info {
+  color: #38bdf8;
+}
+.vr-code-inline {
+  font-family: var(--font-mono, monospace);
+  color: #a7f3d0;
+}
+#vr-telemetry-entropy.is-high {
+  color: #fb7185;
+}
+#vr-telemetry-entropy.is-mid {
+  color: #fbbf24;
+}
+#vr-telemetry-entropy.is-low {
+  color: #34d399;
+}
+.vr-test-threat-btn.is-flash-ok {
+  border-color: #10b981 !important;
+}
+
+/* Honest Coverage Strip */
+.vr-coverage-strip,
+.sm-coverage-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.vr-coverage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vr-coverage-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.vr-coverage-badge {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.vr-coverage-badge.is-complete {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.vr-coverage-badge.is-incomplete {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
+.vr-coverage-summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.vr-coverage-meta {
+  font-size: 12px;
+  font-family: var(--font-mono, monospace);
+  color: #94a3b8;
+}
+
+.vr-coverage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vr-cov-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.65);
+  color: #cbd5e1;
+}
+
+.vr-cov-chip.is-ok {
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #a7f3d0;
+}
+
+.vr-cov-chip.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+}
+
+/* Safe-Move Primary Threat Actions & Quarantine Vault */
+.vr-quarantine-all-btn {
+  background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%) !important;
+  border-color: rgba(56, 189, 248, 0.6) !important;
+  color: #ffffff !important;
+}
+
+.vr-quarantine-all-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #0369a1 0%, #075985 100%) !important;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.45) !important;
+}
+
+.vr-threat-source {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
+.vr-btn-quarantine-primary {
+  background: linear-gradient(135deg, #059669 0%, #047857 100%);
+  color: #ffffff;
+  border: 1px solid rgba(52, 211, 153, 0.6);
+  font-weight: 700;
+  padding: 9px 14px;
+  border-radius: 8px;
+}
+
+.vr-btn-quarantine-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #047857 0%, #065f46 100%);
+}
+
+.vr-threat-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  align-items: stretch;
+}
+
+.vr-threat-secondary-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.vr-threat-secondary-actions .vr-secondary-action-btn {
+  padding: 6px 11px;
+  font-size: 12px;
+}
+
+.vr-manual-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  text-align: center;
+}
+
+.vr-quarantine-panel {
+  border-radius: 16px;
+  padding: 20px 24px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vr-quarantine-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.vr-quarantine-sub {
+  font-size: 12.5px;
+  color: #94a3b8;
+}
+
+.vr-quarantine-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vr-quarantine-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vr-q-empty {
+  padding: 18px;
+  border-radius: 10px;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
+  background: rgba(30, 41, 59, 0.45);
+  border: 1px dashed rgba(148, 163, 184, 0.3);
+}
+
+.vr-q-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+.vr-q-info {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vr-q-topline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vr-q-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.vr-pill-quarantined {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+.vr-q-source {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.vr-q-path {
+  font-size: 12px;
+  font-family: var(--font-mono, monospace);
+  color: #cbd5e1;
+  word-break: break-all;
+}
+
+.vr-q-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.vr-q-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Details & Purge Modals */
+.vr-details-grid {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 8px 14px;
+  font-size: 12.5px;
+}
+
+.vr-detail-key {
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.vr-detail-val {
+  color: #f1f5f9;
+  word-break: break-word;
+  font-family: var(--font-mono, monospace);
+}
+
+.vr-detail-ev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vr-purge-error {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(244, 63, 94, 0.16);
+  color: #fda4af;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Storage Filter Bar & Duplicate Sets */
+.sm-header-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.sm-filter-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(2, 6, 23, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.sm-filter-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sm-filter-btn.is-active {
+  background: rgba(56, 189, 248, 0.22);
+  color: #e0f2fe;
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.sm-badge-hidden {
+  background: rgba(245, 158, 11, 0.2) !important;
+  color: #fcd34d !important;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.sm-dupe-set-card {
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(168, 85, 247, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sm-dupe-set-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.sm-badge-dupe {
+  background: rgba(168, 85, 247, 0.22);
+  color: #e9d5ff;
+}
+
+.sm-dupe-sha {
+  color: #94a3b8;
+}
+
+.sm-dupe-reclaim {
+  margin-left: auto;
+  font-weight: 700;
+  color: #6ee7b7;
+}
+
+.sm-dupe-copies {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sm-dupe-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sm-copy-keep {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.sm-copy-extra {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.sm-btn-reveal {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+/* Responsive No-Overflow Guarantees (760px+) */
+@media (max-width: 1180px) {
+  .sm-console-upper {
+    flex-direction: column;
+  }
+  .sm-sensor-stage {
+    width: 100%;
+    max-width: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .vr-master-console,
+  .ar-master-console {
+    padding: 18px !important;
+  }
+  .vr-console-upper,
+  .ar-console-upper {
+    grid-template-columns: 1fr !important;
+  }
+  .vr-neural-stage,
+  .ar-sensor-stage {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+  .vr-pipeline-stages {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .vr-threat-row,
+  .sm-consumer-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .vr-toggle-group {
+    margin-left: 0;
+  }
+  .vr-details-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   LIGHT THEME OVERRIDES FOR 3-TAB CONSOLES (:root[data-theme="light"])
+   ========================================================================== */
+:root[data-theme="light"] .vr-master-console,
+:root[data-theme="light"] .ar-master-console,
+:root[data-theme="light"] .sm-hero-card.sm-master-console {
+  background: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08) !important;
+}
+
+:root[data-theme="light"] .vr-hero-header .headline,
+:root[data-theme="light"] .ar-hero-header .headline,
+:root[data-theme="light"] .sm-hero-header .headline,
+:root[data-theme="light"] .vr-kpi-val,
+:root[data-theme="light"] .ar-kpi-val,
+:root[data-theme="light"] .sm-kpi-val,
+:root[data-theme="light"] .sm-drive-letter,
+:root[data-theme="light"] .ar-idle-card h3,
+:root[data-theme="light"] .sm-idle-card h2,
+:root[data-theme="light"] .sm-leftover-name,
+:root[data-theme="light"] .vr-threat-reason strong,
+:root[data-theme="light"] .vr-threat-name,
+:root[data-theme="light"] .vr-quarantine-title,
+:root[data-theme="light"] .vr-q-name,
+:root[data-theme="light"] .vr-coverage-summary,
+:root[data-theme="light"] .vr-detail-val,
+:root[data-theme="light"] .sm-section-title,
+:root[data-theme="light"] .sm-consumer-name,
+:root[data-theme="light"] .ar-agents-title,
+:root[data-theme="light"] .vr-idle-card h2,
+:root[data-theme="light"] .vr-threats-title,
+:root[data-theme="light"] .vr-clean-title {
+  color: #0f172a !important;
+}
+
+:root[data-theme="light"] .vr-hero-header .eyebrow {
+  color: #0369a1 !important;
+}
+
+:root[data-theme="light"] .ar-hero-header .eyebrow {
+  color: #6d28d9 !important;
+}
+
+:root[data-theme="light"] .vr-hero-desc,
+:root[data-theme="light"] .ar-hero-desc,
+:root[data-theme="light"] .sm-hero-desc,
+:root[data-theme="light"] .vr-phase-ticker,
+:root[data-theme="light"] .ar-phase-ticker,
+:root[data-theme="light"] .sm-phase-ticker,
+:root[data-theme="light"] .vr-kpi-label,
+:root[data-theme="light"] .ar-kpi-label,
+:root[data-theme="light"] .sm-kpi-label,
+:root[data-theme="light"] .sm-kpi-sub,
+:root[data-theme="light"] .sm-drive-space,
+:root[data-theme="light"] .ar-idle-card p,
+:root[data-theme="light"] .sm-idle-card p,
+:root[data-theme="light"] .sm-leftover-path,
+:root[data-theme="light"] .vr-quarantine-sub,
+:root[data-theme="light"] .vr-coverage-meta,
+:root[data-theme="light"] .vr-detail-key,
+:root[data-theme="light"] .sm-drives-title,
+:root[data-theme="light"] .sm-section-subtitle,
+:root[data-theme="light"] .ar-agents-subtitle,
+:root[data-theme="light"] .vr-q-meta,
+:root[data-theme="light"] .vr-q-source,
+:root[data-theme="light"] .vr-proof-label,
+:root[data-theme="light"] .vr-proof-attack,
+:root[data-theme="light"] .oculus-sub-status,
+:root[data-theme="light"] .cortex-telemetry-rate,
+:root[data-theme="light"] .oculus-telemetry-rate {
+  color: #475569 !important;
+}
+
+:root[data-theme="light"] .vr-kpi-card,
+:root[data-theme="light"] .ar-console-dock .ar-kpi-card,
+:root[data-theme="light"] .sm-kpi-card,
+:root[data-theme="light"] .vr-scope-bar,
+:root[data-theme="light"] .sm-options-row,
+:root[data-theme="light"] .vr-pipeline-stages,
+:root[data-theme="light"] .vr-telemetry-strip,
+:root[data-theme="light"] .sm-scan-telemetry-strip {
+  background: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .vr-idle-card,
+:root[data-theme="light"] .vr-clean-card,
+:root[data-theme="light"] .ar-idle-card,
+:root[data-theme="light"] .ar-clean-card,
+:root[data-theme="light"] .sm-idle-card,
+:root[data-theme="light"] .vr-threats-card,
+:root[data-theme="light"] .vr-quarantine-panel,
+:root[data-theme="light"] .vr-coverage-strip,
+:root[data-theme="light"] .sm-coverage-strip,
+:root[data-theme="light"] .sm-consumers-card,
+:root[data-theme="light"] .sm-leftovers-card,
+:root[data-theme="light"] .sm-drive-card,
+:root[data-theme="light"] .ar-agents-card {
+  background: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05) !important;
+}
+
+:root[data-theme="light"] .sm-drive-card.is-selected {
+  background: #e0f2fe !important;
+  border-color: #0284c7 !important;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2) !important;
+}
+
+:root[data-theme="light"] .vr-threat-row,
+:root[data-theme="light"] .vr-q-row,
+:root[data-theme="light"] .sm-consumer-item,
+:root[data-theme="light"] .sm-leftover-item,
+:root[data-theme="light"] .sm-dupe-set-card,
+:root[data-theme="light"] .vr-proof-box {
+  background: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .vr-proof-header {
+  border-bottom-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .vr-proof-tag {
+  color: #b91c1c !important;
+}
+
+:root[data-theme="light"] .vr-proof-attack {
+  background: #e2e8f0 !important;
+}
+
+:root[data-theme="light"] .vr-proof-code,
+:root[data-theme="light"] .vr-threat-path,
+:root[data-theme="light"] .vr-q-path,
+:root[data-theme="light"] .sm-consumer-path,
+:root[data-theme="light"] .vr-threat-reason {
+  color: #0f172a !important;
+  background: #eef2f7 !important;
+  border-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .vr-mode-pills,
+:root[data-theme="light"] .sm-filter-bar {
+  background: #e2e8f0 !important;
+  border-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .vr-mode-pill,
+:root[data-theme="light"] .sm-filter-btn,
+:root[data-theme="light"] .vr-toggle-pill,
+:root[data-theme="light"] .vr-cov-chip {
+  color: #334155 !important;
+}
+
+:root[data-theme="light"] .vr-mode-pill.is-active,
+:root[data-theme="light"] .sm-filter-btn.is-active {
+  background: #0369a1 !important;
+  color: #ffffff !important;
+  border-color: #0369a1 !important;
+}
+
+:root[data-theme="light"] .vr-pick-folder-btn,
+:root[data-theme="light"] .vr-secondary-action-btn,
+:root[data-theme="light"] .sm-btn-reveal,
+:root[data-theme="light"] .sm-btn-rescan-leftovers,
+:root[data-theme="light"] .sm-btn-move,
+:root[data-theme="light"] .sm-drive-tag {
+  background: #e0f2fe !important;
+  color: #075985 !important;
+  border-color: #7dd3fc !important;
+}
+
+:root[data-theme="light"] .sm-badge-folder {
+  background: #e0f2fe !important;
+  color: #075985 !important;
+  border-color: #7dd3fc !important;
+}
+
+:root[data-theme="light"] .sm-badge-file,
+:root[data-theme="light"] .sm-badge-dupe,
+:root[data-theme="light"] .sm-btn-test-leftover {
+  background: #ede9fe !important;
+  color: #5b21b6 !important;
+  border-color: #c4b5fd !important;
+}
+
+:root[data-theme="light"] .sm-badge-ghost-pill {
+  background: #fef3c7 !important;
+  color: #92400e !important;
+  border-color: #f59e0b !important;
+}
+
+:root[data-theme="light"] .sm-leftover-size,
+:root[data-theme="light"] .sm-consumer-size,
+:root[data-theme="light"] .sm-dupe-reclaim {
+  color: #065f46 !important;
+}
+
+:root[data-theme="light"] .vr-secondary-action-btn:hover:not(:disabled) {
+  background: #bae6fd !important;
+  color: #0c4a6e !important;
+}
+
+:root[data-theme="light"] .vr-toggle-pill {
+  background: #ffffff !important;
+  border-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .vr-coverage-badge.is-complete {
+  background: #d1fae5 !important;
+  color: #065f46 !important;
+  border-color: #6ee7b7 !important;
+}
+
+:root[data-theme="light"] .vr-coverage-badge.is-incomplete,
+:root[data-theme="light"] .vr-manual-pill,
+:root[data-theme="light"] .vr-cov-chip.is-warn,
+:root[data-theme="light"] .sm-badge-hidden {
+  background: #fef3c7 !important;
+  color: #92400e !important;
+  border-color: #f59e0b !important;
+}
+
+:root[data-theme="light"] .vr-cov-chip.is-ok,
+:root[data-theme="light"] .vr-custom-path-chip {
+  background: #d1fae5 !important;
+  color: #065f46 !important;
+  border-color: #34d399 !important;
+}
+
+:root[data-theme="light"] .vr-q-count-pill {
+  background: #0369a1 !important;
+  color: #ffffff !important;
+}
+
+:root[data-theme="light"] .vr-code-inline,
+:root[data-theme="light"] .vr-accent-info {
+  color: #0369a1 !important;
+}
+
+:root[data-theme="light"] .vr-accent-warn,
+:root[data-theme="light"] .vr-pill-critical {
+  color: #b91c1c !important;
+}
+
+:root[data-theme="light"] .sidebar .nav-item {
+  color: #475569;
+}
+
+:root[data-theme="light"] .sidebar .nav-item:hover {
+  color: #0f172a;
+  background: #e2e8f0;
+}
+
+:root[data-theme="light"] .sidebar .nav-item[aria-current="true"] {
+  color: #0369a1;
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+}
+
+:root[data-theme="light"] .vr-stage-pill {
+  background: #e2e8f0 !important;
+  border-color: #cbd5e1 !important;
+  color: #475569 !important;
+}
+
+:root[data-theme="light"] .vr-stage-pill.is-active {
+  background: #e0f2fe !important;
+  border-color: #0284c7 !important;
+  color: #075985 !important;
+}
+
+:root[data-theme="light"] .vr-stage-pill.is-verified {
+  background: #d1fae5 !important;
+  border-color: #059669 !important;
+  color: #065f46 !important;
+}
+
+:root[data-theme="light"] .vr-stage-pill.is-verified .vr-stage-status-icon {
+  color: #065f46 !important;
+}
+
+:root[data-theme="light"] .vr-pill-quarantined,
+:root[data-theme="light"] .sm-copy-keep {
+  background: #d1fae5 !important;
+  color: #065f46 !important;
+  border-color: #34d399 !important;
+}
+
+:root[data-theme="light"] .sm-copy-extra {
+  background: #fef3c7 !important;
+  color: #92400e !important;
+}
+
+:root[data-theme="light"] .vr-q-empty {
+  background: #f8fafc !important;
+  color: #475569 !important;
+  border-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .sidebar .nav-item[aria-current="true"] svg {
+  stroke: #0369a1;
+}

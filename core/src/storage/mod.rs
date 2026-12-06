@@ -156,7 +156,11 @@ pub fn scan(
             any_cancelled = true;
             break;
         }
-        if options.depth == catalog::ScanDepth::Quick && started_at.elapsed().as_millis() > 15_000 {
+        if options.depth == catalog::ScanDepth::Quick
+            && options.use_catalogue
+            && started_at.elapsed().as_millis() > 10_000
+        {
+            limited.get_or_insert("time limit reached");
             break;
         }
 
@@ -189,7 +193,7 @@ pub fn scan(
                 progress.eta_ms = eta_for(&root_ms, remaining);
                 emit(progress);
             };
-            walk::walk_root(
+            walk::walk_root_parallel(
                 walk::WalkRequest {
                     root: &root.path,
                     class: root.class,
@@ -243,7 +247,29 @@ pub fn scan(
     }
 
     coverage.files_seen = sink.files.len() as u64;
+    coverage.hidden_files_seen = sink.files.iter().filter(|f| f.is_hidden).count() as u64;
+    coverage.system_files_seen = sink.files.iter().filter(|f| f.is_system).count() as u64;
+    coverage.scan_engine_mode = "Parallel Walk".to_string();
     coverage.cancelled = any_cancelled;
+
+    // Optional elevated NTFS MFT/USN volume enumeration for primary drive root.
+    if !any_cancelled {
+        if let Some(first_root) = roots.first() {
+            let root_str = first_root.path.to_string_lossy();
+            if root_str.len() >= 2 && root_str.as_bytes()[1] == b':' {
+                let drive_prefix = &root_str[..2];
+                let usn = ntfs_mft::enumerate_ntfs_usn_summary(
+                    drive_prefix,
+                    cancel,
+                    options.walk_limits.max_entries,
+                );
+                if usn.used_mft {
+                    coverage.mft_usn_entries = Some(usn.total_entries);
+                    coverage.scan_engine_mode = "NTFS MFT + Parallel Walk".to_string();
+                }
+            }
+        }
+    }
 
     if let Some(reason) = limited {
         coverage.failures.push(types::ScanFailure {

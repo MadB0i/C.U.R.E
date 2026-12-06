@@ -1,8 +1,8 @@
 /**
  * Virus Rescue Controller (Tab 1: #scan-view)
- * Clean, modern cybersecurity UI with reactive Cyber-Cat animations,
- * live dynamic file counter, 4-stage forensic pipeline, real-time telemetry console,
- * and de-obfuscated forensic proof cards with 1-click permanent delete.
+ * Scope controls (Quick / Deep + Hidden / Custom Folder), honest coverage reporting,
+ * reversible Quarantine Vault with 1-click Undo & typed-DELETE purge modal,
+ * forensic details modal, and 4-stage de-obfuscation telemetry pipeline.
  */
 (function () {
   "use strict";
@@ -27,6 +27,16 @@
   let stageChoreographyTimers = [];
   let pendingScanSummary = null;
   let choreographyFinished = false;
+  let lastSummary = null;
+  let purgeTargetId = null;
+  let quarantineVaultOpen = false;
+
+  const scanOptions = {
+    mode: "quick",
+    customFolder: "",
+    includeHiddenDirs: true,
+    scanAds: true,
+  };
 
   function clearChoreography() {
     stageChoreographyTimers.forEach((t) => clearTimeout(t));
@@ -38,6 +48,7 @@
   function cacheEls() {
     els.startBtn = document.getElementById("xray-start-btn");
     els.startBtnText = document.getElementById("vr-scan-btn-text");
+    els.cancelScanBtn = document.getElementById("vr-cancel-scan-btn");
     els.dropTestBtn = document.getElementById("vr-drop-test-btn");
     els.catComp = document.getElementById("vr-cat-companion");
     els.progressBar = document.getElementById("vr-progress-bar");
@@ -47,6 +58,8 @@
     els.findingsVal = document.getElementById("xray-findings");
     els.kpiThreatsCard = document.getElementById("vr-kpi-threats-card");
     els.cleanCard = document.getElementById("vr-clean-card");
+    els.cleanTitle = document.getElementById("vr-clean-title");
+    els.cleanSub = document.getElementById("vr-clean-sub");
     els.threatsContainer = document.getElementById("vr-threats-container");
     els.threatsBadge = document.getElementById("vr-threats-badge");
     els.threatsList = document.getElementById("xr-result-findings");
@@ -54,6 +67,48 @@
     els.idleCard = document.getElementById("vr-idle-card");
     els.exportSarifBtn = document.getElementById("vr-export-sarif-btn");
     els.customRulesBtn = document.getElementById("vr-custom-rules-btn");
+
+    // Scope & option controls
+    els.modeQuick = document.getElementById("vr-mode-quick");
+    els.modeDeep = document.getElementById("vr-mode-deep");
+    els.modeCustom = document.getElementById("vr-mode-custom");
+    els.pickFolderBtn = document.getElementById("vr-pick-folder-btn");
+    els.customPathChip = document.getElementById("vr-custom-path-chip");
+    els.customPathText = document.getElementById("vr-custom-path-text");
+    els.customPathClear = document.getElementById("vr-custom-path-clear");
+    els.optHidden = document.getElementById("vr-opt-hidden");
+    els.optAds = document.getElementById("vr-opt-ads");
+
+    // Coverage strip
+    els.coverageStrip = document.getElementById("vr-coverage-strip");
+    els.coverageBadge = document.getElementById("vr-coverage-badge");
+    els.coverageSummary = document.getElementById("vr-coverage-summary");
+    els.coverageMeta = document.getElementById("vr-coverage-meta");
+    els.coverageChips = document.getElementById("vr-coverage-chips");
+
+    // Quarantine Vault
+    els.quarantineToggleBtn = document.getElementById("vr-quarantine-toggle-btn");
+    els.quarantineCount = document.getElementById("vr-quarantine-count");
+    els.quarantinePanel = document.getElementById("vr-quarantine-panel");
+    els.quarantineList = document.getElementById("vr-quarantine-list");
+    els.qRefreshBtn = document.getElementById("vr-q-refresh-btn");
+    els.qOpenBtn = document.getElementById("vr-q-open-btn");
+    els.qCloseBtn = document.getElementById("vr-q-close-btn");
+
+    // Modals
+    els.purgeModal = document.getElementById("vr-purge-modal");
+    els.purgeClose = document.getElementById("vr-purge-close");
+    els.purgeDesc = document.getElementById("vr-purge-desc");
+    els.purgeInput = document.getElementById("vr-purge-input");
+    els.purgeError = document.getElementById("vr-purge-error");
+    els.purgeCancel = document.getElementById("vr-purge-cancel");
+    els.purgeConfirm = document.getElementById("vr-purge-confirm");
+
+    els.detailsModal = document.getElementById("vr-details-modal");
+    els.detailsClose = document.getElementById("vr-details-close");
+    els.detailsTitle = document.getElementById("vr-details-title");
+    els.detailsBody = document.getElementById("vr-details-body");
+    els.detailsDone = document.getElementById("vr-details-done");
 
     // Pipeline Stage Pills
     els.stage1 = document.getElementById("vr-stage-1");
@@ -79,6 +134,86 @@
 
   function formatCount(num) {
     return new Intl.NumberFormat().format(num || 0);
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    let idx = 0;
+    let val = n;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx++;
+    }
+    return (idx === 0 ? Math.round(val) : val.toFixed(1)) + " " + units[idx];
+  }
+
+  function getScanOptions() {
+    const hiddenChecked = els.optHidden ? !!els.optHidden.checked : scanOptions.includeHiddenDirs;
+    const adsChecked = els.optAds ? !!els.optAds.checked : scanOptions.scanAds;
+    let mode = scanOptions.mode;
+    if (mode === "custom" && !scanOptions.customFolder) {
+      mode = "quick";
+    }
+    return {
+      mode: mode,
+      custom_roots: mode === "custom" && scanOptions.customFolder ? [scanOptions.customFolder] : [],
+      include_hidden_dirs: hiddenChecked,
+      scan_ads: adsChecked,
+    };
+  }
+
+  function setModeUi(mode) {
+    scanOptions.mode = mode;
+    const map = [
+      [els.modeQuick, "quick"],
+      [els.modeDeep, "deep"],
+      [els.modeCustom, "custom"],
+    ];
+    for (const [btn, key] of map) {
+      if (!btn) continue;
+      btn.classList.toggle("is-active", mode === key);
+      btn.setAttribute("aria-pressed", mode === key ? "true" : "false");
+    }
+    updateCustomPathChip();
+  }
+
+  function updateCustomPathChip() {
+    if (!els.customPathChip || !els.customPathText) return;
+    if (scanOptions.customFolder) {
+      els.customPathText.textContent = scanOptions.customFolder;
+      els.customPathText.title = scanOptions.customFolder;
+      els.customPathChip.classList.remove("hidden");
+    } else {
+      els.customPathText.textContent = "";
+      els.customPathChip.classList.add("hidden");
+    }
+  }
+
+  async function chooseCustomFolder() {
+    try {
+      const picked = await invoke("pick_scan_folder", {
+        initialDir: scanOptions.customFolder || null,
+      });
+      if (picked && String(picked).trim()) {
+        scanOptions.customFolder = String(picked).trim();
+        setModeUi("custom");
+        updateTelemetryStream("[SCOPE]", `Selected folder target: ${scanOptions.customFolder}`);
+        if (els.phaseTicker) {
+          els.phaseTicker.textContent = `Custom scope ready: ${scanOptions.customFolder} — click "Scan System for Threats".`;
+        }
+      } else if (scanOptions.mode === "custom" && !scanOptions.customFolder) {
+        setModeUi("quick");
+      }
+    } catch (err) {
+      if (els.phaseTicker) {
+        els.phaseTicker.textContent = "Folder picker cancelled or unavailable: " + err;
+      }
+      if (scanOptions.mode === "custom" && !scanOptions.customFolder) {
+        setModeUi("quick");
+      }
+    }
   }
 
   function setNeuralState(state) {
@@ -132,22 +267,437 @@
       }
       if (els.telemetryEntropy) {
         els.telemetryEntropy.textContent = peakEntropyVal.toFixed(2) + " bits/byte";
+        els.telemetryEntropy.classList.remove("is-high", "is-mid", "is-low");
         if (peakEntropyVal > 7.2) {
-          els.telemetryEntropy.style.color = "#f43f5e";
+          els.telemetryEntropy.classList.add("is-high");
         } else if (peakEntropyVal > 5.5) {
-          els.telemetryEntropy.style.color = "#fbbf24";
+          els.telemetryEntropy.classList.add("is-mid");
         } else {
-          els.telemetryEntropy.style.color = "#34d399";
+          els.telemetryEntropy.classList.add("is-low");
         }
       }
     }
   }
 
+  function parseCoverageState(state) {
+    if (state === "Checked") {
+      return { kind: "ok", label: "Checked" };
+    }
+    if (state && typeof state === "object" && state.Partial) {
+      return { kind: "warn", label: `Partial (${state.Partial.skipped} skipped)` };
+    }
+    if (state === "AccessDenied") {
+      return { kind: "warn", label: "Access Denied" };
+    }
+    if (state === "NotChecked") {
+      return { kind: "warn", label: "Not Checked" };
+    }
+    if (state === "Unavailable") {
+      return { kind: "warn", label: "Unavailable" };
+    }
+    if (state === "CheckFailed") {
+      return { kind: "warn", label: "Check Failed" };
+    }
+    return { kind: "warn", label: String(state || "Incomplete") };
+  }
+
+  function computeCoverageCompleteness(summary) {
+    const rows = (summary && Array.isArray(summary.source_states) ? summary.source_states : []) || [];
+    const incompleteRows = [];
+    for (const row of rows) {
+      const parsed = parseCoverageState(row && row.state);
+      if (parsed.kind !== "ok") {
+        incompleteRows.push({
+          area: (row && row.area) || "Unknown area",
+          label: parsed.label,
+          detail: (row && row.detail) || "",
+        });
+      }
+    }
+    const cancelled = !!(summary && summary.cancelled);
+    return {
+      rows: rows,
+      incompleteRows: incompleteRows,
+      cancelled: cancelled,
+      isComplete: !cancelled && incompleteRows.length === 0,
+    };
+  }
+
+  function renderCoverageStrip(summary) {
+    if (!els.coverageStrip) return;
+    if (!summary) {
+      els.coverageStrip.classList.add("hidden");
+      return;
+    }
+
+    const cov = computeCoverageCompleteness(summary);
+    const total = cov.rows.length;
+    const checkedCount = total - cov.incompleteRows.length;
+
+    els.coverageStrip.classList.remove("hidden");
+    if (els.coverageBadge) {
+      els.coverageBadge.classList.remove("is-complete", "is-incomplete");
+      if (cov.cancelled) {
+        els.coverageBadge.textContent = "CANCELLED · INCOMPLETE";
+        els.coverageBadge.classList.add("is-incomplete");
+      } else if (cov.isComplete) {
+        els.coverageBadge.textContent = `COVERAGE COMPLETE (${checkedCount}/${total})`;
+        els.coverageBadge.classList.add("is-complete");
+      } else {
+        els.coverageBadge.textContent = `INCOMPLETE (${checkedCount}/${total} CHECKED)`;
+        els.coverageBadge.classList.add("is-incomplete");
+      }
+    }
+
+    const modeLabel = (summary.scan_mode || scanOptions.mode || "quick").toUpperCase();
+    const privLabel = summary.elevated ? "Elevated Admin" : "Standard User";
+    if (els.coverageSummary) {
+      if (cov.cancelled) {
+        els.coverageSummary.textContent = "Scan was cancelled before every layer completed. Partial findings are shown below.";
+      } else if (cov.isComplete) {
+        els.coverageSummary.textContent = `${modeLabel} audit completed across all ${total} persistence and file inspection layers.`;
+      } else {
+        const names = cov.incompleteRows.slice(0, 3).map((r) => `${r.area} (${r.label})`).join(", ");
+        const more = cov.incompleteRows.length > 3 ? ` +${cov.incompleteRows.length - 3} more` : "";
+        els.coverageSummary.textContent = `Unreadable or skipped areas: ${names}${more}. Re-run elevated for complete visibility.`;
+      }
+    }
+
+    if (els.coverageMeta) {
+      const stats = [
+        `Mode: ${modeLabel}`,
+        privLabel,
+        `${formatCount(summary.files_scanned || 0)} files`,
+        `${formatCount(summary.hidden_files_seen || 0)} hidden/dot`,
+        `${formatCount(summary.ads_streams_seen || 0)} NTFS ADS`,
+      ];
+      if (summary.hidden_processes_detected > 0) {
+        stats.push(`${summary.hidden_processes_detected} hidden PID diff`);
+      }
+      els.coverageMeta.textContent = stats.join(" · ");
+    }
+
+    if (els.coverageChips) {
+      els.coverageChips.replaceChildren();
+      for (const row of cov.rows) {
+        const parsed = parseCoverageState(row.state);
+        const chip = document.createElement("span");
+        chip.className = `vr-cov-chip ${parsed.kind === "ok" ? "is-ok" : "is-warn"}`;
+        chip.title = `${row.area}: ${parsed.label}${row.detail ? " — " + row.detail : ""}`;
+        chip.textContent = `${row.area}: ${row.detail || parsed.label}`;
+        els.coverageChips.appendChild(chip);
+      }
+    }
+  }
+
+  async function refreshQuarantineCount() {
+    try {
+      const items = await invoke("list_quarantine");
+      const active = Array.isArray(items)
+        ? items.filter((r) => r && r.state === "Committed")
+        : [];
+      if (els.quarantineCount) {
+        els.quarantineCount.textContent = String(active.length);
+      }
+      return Array.isArray(items) ? items : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function renderQuarantineVault() {
+    if (!els.quarantineList) return;
+    const records = await refreshQuarantineCount();
+    const committed = records.filter((r) => r && r.state === "Committed");
+    els.quarantineList.replaceChildren();
+
+    if (committed.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "vr-q-empty";
+      empty.textContent = "Quarantine Vault is empty. Safe-moved threats appear here with 1-click Undo recovery.";
+      els.quarantineList.appendChild(empty);
+      return;
+    }
+
+    for (const rec of committed) {
+      const row = document.createElement("div");
+      row.className = "vr-q-row";
+      row.dataset.id = rec.id;
+
+      const shaShort = rec.sha256_hex ? String(rec.sha256_hex).slice(0, 16) + "…" : "n/a";
+      const aclText = rec.acl_captured ? "ACL saved" : "No ACL";
+
+      row.innerHTML = `
+        <div class="vr-q-info">
+          <div class="vr-q-topline">
+            <span class="vr-pill vr-pill-quarantined">ISOLATED</span>
+            <span class="vr-q-name">${escapeHtml(rec.name)}</span>
+            <span class="vr-q-source">${escapeHtml(rec.source || "")}</span>
+          </div>
+          <div class="vr-q-path">Original: ${escapeHtml(rec.original_path)}</div>
+          <div class="vr-q-meta">
+            <span>Size: ${escapeHtml(formatBytes(rec.file_size))}</span>
+            <span>SHA-256: <code>${escapeHtml(shaShort)}</code></span>
+            <span>${escapeHtml(aclText)}</span>
+            <span>Archived: ${escapeHtml(rec.archived_at || "")}</span>
+          </div>
+        </div>
+        <div class="vr-q-actions">
+          <button class="vr-secondary-action-btn vr-q-undo-btn" type="button">Restore (Undo)</button>
+          <button class="btn btn-danger vr-q-purge-btn" type="button">Delete Permanently…</button>
+        </div>
+      `;
+
+      const undoBtn = row.querySelector(".vr-q-undo-btn");
+      if (undoBtn) {
+        undoBtn.addEventListener("click", async function () {
+          undoBtn.disabled = true;
+          undoBtn.textContent = "Restoring…";
+          try {
+            await invoke("undo_entry", { id: rec.id });
+            if (els.phaseTicker) {
+              els.phaseTicker.textContent = `Restored ${rec.name} from Quarantine Vault.`;
+            }
+            await renderQuarantineVault();
+          } catch (err) {
+            undoBtn.disabled = false;
+            undoBtn.textContent = "Restore (Undo)";
+            if (els.phaseTicker) {
+              els.phaseTicker.textContent = "Restore failed: " + err;
+            }
+          }
+        });
+      }
+
+      const purgeBtn = row.querySelector(".vr-q-purge-btn");
+      if (purgeBtn) {
+        purgeBtn.addEventListener("click", function () {
+          openPurgeModal(rec);
+        });
+      }
+
+      els.quarantineList.appendChild(row);
+    }
+  }
+
+  function setQuarantineVaultOpen(open) {
+    quarantineVaultOpen = !!open;
+    if (els.quarantinePanel) {
+      els.quarantinePanel.classList.toggle("hidden", !quarantineVaultOpen);
+    }
+    if (els.quarantineToggleBtn) {
+      els.quarantineToggleBtn.classList.toggle("is-active", quarantineVaultOpen);
+    }
+    if (quarantineVaultOpen) {
+      renderQuarantineVault();
+    }
+  }
+
+  function openPurgeModal(rec) {
+    if (!els.purgeModal) return;
+    purgeTargetId = rec.id;
+    if (els.purgeDesc) {
+      els.purgeDesc.textContent = `This will permanently destroy quarantined copy "${rec.name}" (${formatBytes(rec.file_size)}). Restoring afterward will be impossible.`;
+    }
+    if (els.purgeInput) {
+      els.purgeInput.value = "";
+    }
+    if (els.purgeError) {
+      els.purgeError.textContent = "";
+      els.purgeError.classList.add("hidden");
+    }
+    if (els.purgeConfirm) {
+      els.purgeConfirm.disabled = true;
+      els.purgeConfirm.textContent = "Delete Permanently";
+    }
+    els.purgeModal.classList.remove("hidden");
+    if (els.purgeInput) els.purgeInput.focus();
+  }
+
+  function closePurgeModal() {
+    if (els.purgeModal) els.purgeModal.classList.add("hidden");
+    purgeTargetId = null;
+  }
+
+  async function submitPurgeModal() {
+    if (!purgeTargetId || !els.purgeInput) return;
+    const phrase = els.purgeInput.value.trim();
+    if (phrase !== "DELETE") {
+      if (els.purgeError) {
+        els.purgeError.textContent = "Please type DELETE in all caps to confirm.";
+        els.purgeError.classList.remove("hidden");
+      }
+      return;
+    }
+
+    if (els.purgeConfirm) {
+      els.purgeConfirm.disabled = true;
+      els.purgeConfirm.textContent = "Deleting…";
+    }
+    try {
+      const removedName = await invoke("delete_quarantined_entry", {
+        id: purgeTargetId,
+        confirmPhrase: phrase,
+      });
+      closePurgeModal();
+      if (els.phaseTicker) {
+        els.phaseTicker.textContent = `Permanently purged quarantined item: ${removedName || "done"}`;
+      }
+      await renderQuarantineVault();
+    } catch (err) {
+      if (els.purgeError) {
+        els.purgeError.textContent = String(err);
+        els.purgeError.classList.remove("hidden");
+      }
+      if (els.purgeConfirm) {
+        els.purgeConfirm.disabled = false;
+        els.purgeConfirm.textContent = "Delete Permanently";
+      }
+    }
+  }
+
+  function closeDetailsModal() {
+    if (els.detailsModal) els.detailsModal.classList.add("hidden");
+  }
+
+  async function openThreatDetails(threat) {
+    if (!els.detailsModal || !els.detailsBody) return;
+    if (els.detailsTitle) {
+      els.detailsTitle.textContent = `Forensic Details — ${threat.name || "Artifact"}`;
+    }
+    els.detailsBody.replaceChildren();
+
+    const loading = document.createElement("p");
+    loading.className = "vr-details-loading";
+    loading.textContent = "Inspecting file signature, hash, and persistence metadata…";
+    els.detailsBody.appendChild(loading);
+    els.detailsModal.classList.remove("hidden");
+
+    let details = null;
+    if (!threat.pid) {
+      try {
+        details = await invoke("entry_details", { id: threat.id });
+      } catch (_) {
+        details = null;
+      }
+    }
+
+    els.detailsBody.replaceChildren();
+    const grid = document.createElement("div");
+    grid.className = "vr-details-grid";
+
+    const rows = [
+      ["Artifact Name", threat.name || "Unknown"],
+      ["Location / Command", threat.path || "Unavailable"],
+      ["Risk Score", `${threat.score || 0} (${threat.risk || "Unknown"})`],
+      ["ATT&CK Technique", threat.attackId || "Unmapped"],
+      ["Primary Evidence", threat.reason || "No detail captured"],
+    ];
+
+    if (details) {
+      rows.push(["Authenticode Status", details.signature || "Unavailable"]);
+      if (details.publisher) rows.push(["Signer / Publisher", details.publisher]);
+      if (details.target_path) rows.push(["Resolved Target", details.target_path]);
+      if (details.sha256_hex) rows.push(["SHA-256 Digest", details.sha256_hex]);
+      if (details.file_size != null) rows.push(["File Size", formatBytes(details.file_size)]);
+      if (details.shortcut) rows.push(["Shortcut Metadata", details.shortcut]);
+      if (details.task) rows.push(["Task Metadata", details.task]);
+    } else if (threat.pid) {
+      rows.push(["Process ID", String(threat.pid)]);
+    }
+
+    for (const [label, value] of rows) {
+      const k = document.createElement("div");
+      k.className = "vr-detail-key";
+      k.textContent = label;
+      const v = document.createElement("div");
+      v.className = "vr-detail-val";
+      v.textContent = value;
+      grid.appendChild(k);
+      grid.appendChild(v);
+    }
+
+    if (threat.evidenceList && threat.evidenceList.length > 0) {
+      const evHeader = document.createElement("div");
+      evHeader.className = "vr-detail-key";
+      evHeader.textContent = "All Evidence Items";
+      const evBody = document.createElement("div");
+      evBody.className = "vr-detail-val";
+      const ul = document.createElement("ul");
+      ul.className = "vr-detail-ev-list";
+      for (const evItem of threat.evidenceList) {
+        const li = document.createElement("li");
+        li.textContent = `[${evItem.level || "Observed"}] ${evItem.detail || ""}`;
+        ul.appendChild(li);
+      }
+      evBody.appendChild(ul);
+      grid.appendChild(evHeader);
+      grid.appendChild(evBody);
+    }
+
+    els.detailsBody.appendChild(grid);
+  }
+
   function wire() {
     cacheEls();
-
-    // Initialize Neural Core in Idle state on launch
     setNeuralState("idle");
+    setModeUi(scanOptions.mode);
+    refreshQuarantineCount();
+
+    // Scope Pills
+    if (els.modeQuick) {
+      els.modeQuick.addEventListener("click", () => {
+        setModeUi("quick");
+        if (els.phaseTicker) els.phaseTicker.textContent = "Scope set to Quick Sweep (Persistence, Startup, Temp/Downloads, Shallow Dot-Dirs).";
+      });
+    }
+    if (els.modeDeep) {
+      els.modeDeep.addEventListener("click", () => {
+        setModeUi("deep");
+        if (els.phaseTicker) els.phaseTicker.textContent = "Scope set to Deep + Hidden (Recursive user folders, .hidden dirs, NTFS ADS, PE entropy).";
+      });
+    }
+    if (els.modeCustom) {
+      els.modeCustom.addEventListener("click", () => {
+        if (!scanOptions.customFolder) {
+          chooseCustomFolder();
+        } else {
+          setModeUi("custom");
+        }
+      });
+    }
+    if (els.pickFolderBtn) {
+      els.pickFolderBtn.addEventListener("click", chooseCustomFolder);
+    }
+    if (els.customPathClear) {
+      els.customPathClear.addEventListener("click", () => {
+        scanOptions.customFolder = "";
+        setModeUi("quick");
+      });
+    }
+    if (els.optHidden) {
+      els.optHidden.addEventListener("change", () => {
+        scanOptions.includeHiddenDirs = !!els.optHidden.checked;
+      });
+    }
+    if (els.optAds) {
+      els.optAds.addEventListener("change", () => {
+        scanOptions.scanAds = !!els.optAds.checked;
+      });
+    }
+
+    // Cancel Scan Button
+    if (els.cancelScanBtn) {
+      els.cancelScanBtn.addEventListener("click", async () => {
+        els.cancelScanBtn.disabled = true;
+        if (els.phaseTicker) els.phaseTicker.textContent = "Cancelling scan cleanly…";
+        try {
+          await invoke("cancel_auto_scan");
+        } catch (err) {
+          console.error("Cancel scan failed:", err);
+        }
+      });
+    }
 
     // Drop Test Threat Button
     if (els.dropTestBtn) {
@@ -156,15 +706,14 @@
           els.dropTestBtn.disabled = true;
           const path = await invoke("spawn_test_stealth_threat");
           if (els.phaseTicker) {
-            els.phaseTicker.innerHTML = `<span style="color: #f43f5e; font-weight: bold;">[TEST THREAT CREATED]</span> Harmless test dropper written to <code style="color: #38bdf8;">${escapeHtml(path)}</code>. Click "Scan System for Threats" to catch it!`;
+            els.phaseTicker.innerHTML = `<span class="vr-accent-warn"><strong>[TEST THREAT CREATED]</strong></span> Harmless test dropper written to <code class="vr-code-inline">${escapeHtml(path)}</code>. Click "Scan System for Threats" to catch it.`;
           }
           updateTelemetryStream("[TEST PAYLOAD]", `Dropped verification dropper: ${path}`);
-          // Flash button
-          els.dropTestBtn.style.borderColor = "#10b981";
+          els.dropTestBtn.classList.add("is-flash-ok");
           setTimeout(() => {
             if (els.dropTestBtn) {
               els.dropTestBtn.disabled = false;
-              els.dropTestBtn.style.borderColor = "";
+              els.dropTestBtn.classList.remove("is-flash-ok");
             }
           }, 1200);
         } catch (err) {
@@ -184,10 +733,10 @@
           const labelSpan = els.exportSarifBtn.querySelector("span");
           const origText = labelSpan ? labelSpan.textContent : "Export SARIF";
           if (labelSpan) labelSpan.textContent = "Exporting...";
-          const fmt = (e.shiftKey || e.altKey) ? "json" : "sarif";
+          const fmt = e.shiftKey || e.altKey ? "json" : "sarif";
           const outPath = await invoke("export_report", { format: fmt, redact: true });
           if (els.phaseTicker) {
-            els.phaseTicker.innerHTML = `<span style="color: #38bdf8; font-weight: bold;">[${fmt.toUpperCase()} EXPORTED]</span> Saved report to <code style="color: #a7f3d0;">${escapeHtml(outPath)}</code>`;
+            els.phaseTicker.innerHTML = `<span class="vr-accent-info"><strong>[${fmt.toUpperCase()} EXPORTED]</strong></span> Saved sanitized report to <code class="vr-code-inline">${escapeHtml(outPath)}</code>`;
           }
           if (labelSpan) labelSpan.textContent = "Exported!";
           setTimeout(() => {
@@ -210,7 +759,7 @@
           els.customRulesBtn.disabled = true;
           const path = await invoke("open_custom_rules_folder");
           if (els.phaseTicker) {
-            els.phaseTicker.innerHTML = `<span style="color: #38bdf8; font-weight: bold;">[CUSTOM RULES]</span> Opened rules directory <code style="color: #a7f3d0;">${escapeHtml(path)}</code>. Drop custom .rule files here.`;
+            els.phaseTicker.innerHTML = `<span class="vr-accent-info"><strong>[CUSTOM RULES]</strong></span> Opened rules directory <code class="vr-code-inline">${escapeHtml(path)}</code>.`;
           }
           setTimeout(() => {
             if (els.customRulesBtn) els.customRulesBtn.disabled = false;
@@ -222,44 +771,124 @@
       });
     }
 
-    // Delete All Threats Button
-    if (els.deleteAllBtn) {
-      els.deleteAllBtn.addEventListener("click", async function () {
-        if (!currentThreats.length) return;
-        els.deleteAllBtn.disabled = true;
-        els.deleteAllBtn.textContent = "Eliminating...";
-
-        // Neural purge lock
-        setNeuralState("scanning");
-
-        const items = [...currentThreats];
-        for (const t of items) {
-          try {
-            await invoke("delete_threat_entry", {
-              id: t.id,
-              filePath: t.path || "",
-              pid: t.pid || null,
-            });
-          } catch (e) {
-            console.error("Delete error for " + t.id, e);
-          }
-        }
-
-        currentThreats = [];
-        updateThreatCount(0);
-        showCleanState();
-        if (els.deleteAllBtn) {
-          els.deleteAllBtn.disabled = false;
-          els.deleteAllBtn.textContent = "Delete All Threats";
+    // Quarantine Vault toggles & controls
+    if (els.quarantineToggleBtn) {
+      els.quarantineToggleBtn.addEventListener("click", () => {
+        setQuarantineVaultOpen(!quarantineVaultOpen);
+      });
+    }
+    if (els.qRefreshBtn) {
+      els.qRefreshBtn.addEventListener("click", renderQuarantineVault);
+    }
+    if (els.qOpenBtn) {
+      els.qOpenBtn.addEventListener("click", async () => {
+        try {
+          await invoke("open_quarantine_dir");
+        } catch (err) {
+          if (els.phaseTicker) els.phaseTicker.textContent = "Could not open quarantine folder: " + err;
         }
       });
     }
+    if (els.qCloseBtn) {
+      els.qCloseBtn.addEventListener("click", () => setQuarantineVaultOpen(false));
+    }
 
-    // Hook Start Scan button
-    if (els.startBtn) {
-      els.startBtn.addEventListener("click", function () {
-        if (isScanning) return;
-        startScanUi();
+    // Modal handlers
+    if (els.purgeInput) {
+      els.purgeInput.addEventListener("input", () => {
+        if (els.purgeConfirm) {
+          els.purgeConfirm.disabled = els.purgeInput.value.trim() !== "DELETE";
+        }
+        if (els.purgeError) els.purgeError.classList.add("hidden");
+      });
+    }
+    if (els.purgeConfirm) els.purgeConfirm.addEventListener("click", submitPurgeModal);
+    if (els.purgeCancel) els.purgeCancel.addEventListener("click", closePurgeModal);
+    if (els.purgeClose) els.purgeClose.addEventListener("click", closePurgeModal);
+
+    if (els.detailsClose) els.detailsClose.addEventListener("click", closeDetailsModal);
+    if (els.detailsDone) els.detailsDone.addEventListener("click", closeDetailsModal);
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (els.purgeModal && !els.purgeModal.classList.contains("hidden")) closePurgeModal();
+        if (els.detailsModal && !els.detailsModal.classList.contains("hidden")) closeDetailsModal();
+      }
+    });
+
+    // Safe-Move Quarantine All Threats (#vr-delete-all-btn kept for E2E compatibility)
+    if (els.deleteAllBtn) {
+      els.deleteAllBtn.addEventListener("click", async function () {
+        if (!currentThreats.length) return;
+        const origLabel = els.deleteAllBtn.textContent;
+        els.deleteAllBtn.disabled = true;
+        els.deleteAllBtn.textContent = "Quarantining…";
+        setNeuralState("scanning");
+
+        const safeIds = currentThreats.filter((t) => t.supportsSafeMove && !t.pid).map((t) => t.id);
+        const manualCount = currentThreats.length - safeIds.length;
+        if (safeIds.length === 0) {
+          if (els.deleteAllBtn) {
+            els.deleteAllBtn.disabled = false;
+            els.deleteAllBtn.textContent = origLabel || "Quarantine All Safe-Move Threats";
+          }
+          setNeuralState("threat-found");
+          if (els.phaseTicker) {
+            els.phaseTicker.textContent = `${manualCount} detected item(s) require manual review (no file-backed entries eligible for Safe Move).`;
+          }
+          return;
+        }
+        let outcome = null;
+        try {
+          outcome = await invoke("quarantine_all_threats", { ids: safeIds });
+        } catch (err) {
+          // Graceful fallback if single-item endpoint only
+          outcome = { quarantined: [], manual_review_skipped: [], errors: [String(err)] };
+          for (const t of [...currentThreats]) {
+            if (!t.supportsSafeMove || t.pid) {
+              outcome.manual_review_skipped.push(t.id);
+              continue;
+            }
+            try {
+              await invoke("quarantine_entry", { id: t.id, name: t.name, command: t.path });
+              outcome.quarantined.push(t.id);
+            } catch (e) {
+              outcome.errors.push(`${t.name}: ${e}`);
+            }
+          }
+        }
+
+        const movedSet = new Set(outcome && outcome.quarantined ? outcome.quarantined : []);
+        currentThreats = currentThreats.filter((t) => !movedSet.has(t.id));
+        updateThreatCount(currentThreats.length);
+        await refreshQuarantineCount();
+        if (quarantineVaultOpen) await renderQuarantineVault();
+
+        const movedCount = movedSet.size;
+        const skippedCount =
+          manualCount + (outcome && outcome.manual_review_skipped ? outcome.manual_review_skipped.length : 0);
+        const errCount = (outcome && outcome.errors ? outcome.errors.length : 0);
+
+        if (els.deleteAllBtn) {
+          els.deleteAllBtn.disabled = false;
+          els.deleteAllBtn.textContent = origLabel || "Quarantine All Safe-Move Threats";
+        }
+
+        if (currentThreats.length === 0) {
+          showCleanState();
+          if (els.phaseTicker) {
+            els.phaseTicker.textContent = `Safely quarantined ${movedCount} item(s). Open Quarantine Vault anytime to Undo or purge.`;
+          }
+        } else {
+          renderThreatList();
+          if (els.threatsBadge) {
+            els.threatsBadge.textContent = `${currentThreats.length} Remaining`;
+          }
+          setNeuralState("threat-found");
+          if (els.phaseTicker) {
+            els.phaseTicker.textContent = `Quarantined ${movedCount} item(s). ${skippedCount} item(s) require manual review; ${errCount} error(s).`;
+          }
+        }
       });
     }
   }
@@ -268,32 +897,36 @@
     isScanning = true;
     liveScannedCount = 0;
     peakEntropyVal = 0.0;
+    lastSummary = null;
     clearChoreography();
     cacheEls();
     setNeuralState("scanning");
 
     if (els.startBtn) els.startBtn.disabled = true;
     if (els.startBtnText) els.startBtnText.textContent = "Scanning System...";
+    if (els.cancelScanBtn) {
+      els.cancelScanBtn.classList.remove("hidden");
+      els.cancelScanBtn.disabled = false;
+    }
     if (els.progressBar) els.progressBar.style.width = "10%";
-    if (els.phaseTicker) els.phaseTicker.textContent = "Initializing heuristic engines & forensic telemetry...";
+    if (els.phaseTicker) els.phaseTicker.textContent = "Initializing heuristic engines, hidden-dir walker & forensic telemetry...";
     if (els.idleCard) els.idleCard.classList.add("hidden");
     if (els.cleanCard) els.cleanCard.classList.add("hidden");
     if (els.threatsContainer) els.threatsContainer.classList.add("hidden");
+    if (els.coverageStrip) els.coverageStrip.classList.add("hidden");
 
-    // Initialize 4-Stage Pipeline: Stage 1 active
     setStageState(1, "active");
     setStageState(2, "idle");
     setStageState(3, "idle");
     setStageState(4, "idle");
 
-    // Initialize Telemetry Console
-    updateTelemetryStream("[MEMORY]", "Inspecting active processes, DLL injection & masquerading...");
+    updateTelemetryStream("[MEMORY]", "Inspecting active processes, kernel diff & masquerading...");
     if (els.telemetryEntropy) {
       els.telemetryEntropy.textContent = "0.00 bits/byte";
-      els.telemetryEntropy.style.color = "#34d399";
+      els.telemetryEntropy.classList.remove("is-high", "is-mid");
+      els.telemetryEntropy.classList.add("is-low");
     }
 
-    // Reset counters
     if (els.inspectedVal) els.inspectedVal.textContent = "0";
     if (els.findingsVal) els.findingsVal.textContent = "0";
     if (els.kpiThreatsCard) els.kpiThreatsCard.classList.remove("has-threats");
@@ -305,37 +938,33 @@
       if (els.elapsedVal) els.elapsedVal.textContent = secs + "s";
     }, 100);
 
-    // Stage 2 Transition (Persistence Hooks) at 550ms
     stageChoreographyTimers.push(
       setTimeout(() => {
         setStageState(1, "verified");
         setStageState(2, "active");
         if (els.progressBar) els.progressBar.style.width = "35%";
         updateTelemetryStream("[PERSISTENCE]", "Auditing Registry Run keys, Startup folders & Tasks");
-      }, 550)
+      }, 450)
     );
 
-    // Stage 3 Transition (Shannon Entropy) at 1100ms
     stageChoreographyTimers.push(
       setTimeout(() => {
         setStageState(2, "verified");
         setStageState(3, "active");
         if (els.progressBar) els.progressBar.style.width = "65%";
-        updateTelemetryStream("[ENTROPY]", "Calculating Shannon entropy on executable binaries...");
-      }, 1100)
+        updateTelemetryStream("[FILES & ADS]", "Walking hidden dot-folders, NTFS ADS streams & PE sections...");
+      }, 950)
     );
 
-    // Stage 4 Transition (De-Obfuscator & LOLBins) at 1650ms
     stageChoreographyTimers.push(
       setTimeout(() => {
         setStageState(3, "verified");
         setStageState(4, "active");
         if (els.progressBar) els.progressBar.style.width = "88%";
         updateTelemetryStream("[LOLBINS]", "De-obfuscating script cradles & Base64 payloads...");
-      }, 1650)
+      }, 1450)
     );
 
-    // Forensic Pipeline Completion at 2200ms
     stageChoreographyTimers.push(
       setTimeout(() => {
         setStageState(4, "verified");
@@ -345,7 +974,7 @@
           pendingScanSummary = null;
           finalizeScan(s);
         }
-      }, 2200)
+      }, 1850)
     );
   }
 
@@ -353,7 +982,6 @@
     if (!payload) return;
     cacheEls();
 
-    // 1. Dynamic live counter increment
     if (typeof payload.count === "number") {
       liveScannedCount = Math.max(liveScannedCount, payload.count);
     } else if (payload.stage === "item-scanned") {
@@ -363,12 +991,10 @@
       els.inspectedVal.textContent = formatCount(liveScannedCount);
     }
 
-    // 2. Stage-based ticker and smooth progress bar
     if (payload.message && els.phaseTicker) {
       els.phaseTicker.textContent = payload.message;
     }
 
-    // 3. Pipeline Stages & Live Telemetry Handling
     if (payload.stage === "pipeline-stage") {
       if (typeof payload.pipeline_stage === "number" && choreographyFinished) {
         setStageState(payload.pipeline_stage, payload.state);
@@ -384,7 +1010,6 @@
       updateTelemetryStream(`[${(payload.source || "PERSISTENCE").toUpperCase()}]`, payload.location || payload.name || "");
     }
 
-    // Progressive stage widths fallback
     const stageWidths = {
       registry: "20%",
       startup: "35%",
@@ -403,7 +1028,6 @@
 
   function onScanDone(summary) {
     if (!choreographyFinished) {
-      // Hold summary until forensic choreography completes its visual dwell time
       pendingScanSummary = summary;
       return;
     }
@@ -412,14 +1036,18 @@
 
   function finalizeScan(summary) {
     isScanning = false;
+    lastSummary = summary || null;
     clearInterval(elapsedTimer);
     cacheEls();
 
     if (els.startBtn) els.startBtn.disabled = false;
     if (els.startBtnText) els.startBtnText.textContent = "Scan Again";
+    if (els.cancelScanBtn) {
+      els.cancelScanBtn.classList.add("hidden");
+      els.cancelScanBtn.disabled = false;
+    }
     if (els.progressBar) els.progressBar.style.width = "100%";
 
-    // Verify all 4 Pipeline Stages
     setStageState(1, "verified");
     setStageState(2, "verified");
     setStageState(3, "verified");
@@ -430,6 +1058,8 @@
 
     const total = (summary && summary.total) || 0;
     if (els.inspectedVal) els.inspectedVal.textContent = formatCount(total);
+
+    renderCoverageStrip(summary);
 
     const review = (summary && summary.suspicious_for_review) || [];
     const procs = (summary && summary.process_findings) || [];
@@ -453,7 +1083,6 @@
       return false;
     }
 
-    // Map persistence and heuristic findings
     for (const r of review) {
       const entry = r.entry || {};
       if (isSafeItem(entry.name, entry.command || entry.location)) {
@@ -461,7 +1090,6 @@
       }
       const ev = (r.evidence && r.evidence[0] && r.evidence[0].detail) || "Persistence hook flagged for review";
 
-      // Extract real forensic cradle, decoded payload, and entropy from evidence
       let cradle = "";
       let decoded = "";
       let entropyVal = "";
@@ -481,7 +1109,6 @@
         }
       }
 
-      // Fallback extraction if cradle was not in explicit evidence tag
       if (!cradle && entry.command && (
         entry.command.toLowerCase().includes("powershell") ||
         entry.command.toLowerCase().includes("certutil") ||
@@ -492,7 +1119,6 @@
         cradle = entry.command;
       }
 
-      // Client-side de-obfuscation fallback for Base64 encoded PowerShell commands
       if (!decoded && cradle && (cradle.toLowerCase().includes("-encodedcommand") || cradle.toLowerCase().includes(" -enc "))) {
         try {
           const match = cradle.match(/-EncodedCommand\s+([A-Za-z0-9+/=]+)/i) || cradle.match(/-enc\s+([A-Za-z0-9+/=]+)/i);
@@ -511,9 +1137,16 @@
         } catch (_) {}
       }
 
+      const srcName = String(entry.source || "");
+      const supportsSafeMove =
+        srcName === "StartupFolder" ||
+        srcName === "FileHeuristic" ||
+        (!!entry.command && /^[a-zA-Z]:\\/.test(String(entry.command).replace(/^"|"$/g, "")));
+
       currentThreats.push({
         id: entry.id || ("threat-" + Math.random().toString(36).substring(2)),
         name: entry.name || "Unknown Threat",
+        source: srcName,
         path: entry.command || entry.location || "",
         reason: ev,
         cradle: cradle,
@@ -523,10 +1156,11 @@
         score: r.score || 90,
         risk: r.risk || "HighRisk",
         pid: null,
+        supportsSafeMove: supportsSafeMove,
+        evidenceList: Array.isArray(r.evidence) ? r.evidence : [],
       });
     }
 
-    // Map process findings
     for (const p of procs) {
       if (isSafeItem(p.name, p.exe_path)) {
         continue;
@@ -535,6 +1169,7 @@
       currentThreats.push({
         id: "proc-" + p.pid,
         name: p.name || "Process",
+        source: "Process",
         path: p.exe_path || ("PID " + p.pid),
         reason: ev,
         cradle: `Process: ${p.name} (PID ${p.pid})`,
@@ -544,13 +1179,18 @@
         score: p.score || 85,
         risk: p.risk || "HighRisk",
         pid: p.pid,
+        supportsSafeMove: false,
+        evidenceList: Array.isArray(p.evidence) ? p.evidence : [],
       });
     }
 
     updateThreatCount(currentThreats.length);
+    refreshQuarantineCount();
 
-    // Update telemetry summary
-    updateTelemetryStream("[AUDIT COMPLETE]", `Inspection finished · ${formatCount(total)} items audited · ${currentThreats.length} threat(s) flagged`);
+    updateTelemetryStream(
+      summary && summary.cancelled ? "[SCAN CANCELLED]" : "[AUDIT COMPLETE]",
+      `${formatCount(total)} items · ${formatCount((summary && summary.files_scanned) || 0)} files · ${currentThreats.length} threat(s)`
+    );
 
     if (currentThreats.length === 0) {
       showCleanState();
@@ -570,6 +1210,27 @@
     if (els.cleanCard) els.cleanCard.classList.remove("hidden");
     if (els.threatsContainer) els.threatsContainer.classList.add("hidden");
     if (els.idleCard) els.idleCard.classList.add("hidden");
+
+    const cov = computeCoverageCompleteness(lastSummary);
+    if (cov.cancelled) {
+      if (els.cleanTitle) els.cleanTitle.textContent = "Scan Cancelled — Coverage Incomplete";
+      if (els.cleanSub) els.cleanSub.textContent = "Inspection stopped early before finishing all roots and persistence collectors.";
+      if (els.phaseTicker) els.phaseTicker.textContent = "Scan cancelled — partial results recorded.";
+      setNeuralState("idle");
+      return;
+    }
+
+    if (!cov.isComplete && lastSummary) {
+      const skippedNames = cov.incompleteRows.map((r) => `${r.area} (${r.label})`).join(", ");
+      if (els.cleanTitle) els.cleanTitle.textContent = "No Threats Found in Checked Areas (INCOMPLETE)";
+      if (els.cleanSub) els.cleanSub.textContent = `Some areas could not be fully checked: ${skippedNames}.`;
+      if (els.phaseTicker) els.phaseTicker.textContent = "0 findings in checked areas — see coverage banner for skipped/unreadable items.";
+      setNeuralState("idle");
+      return;
+    }
+
+    if (els.cleanTitle) els.cleanTitle.textContent = "System Clean — No Hidden Threats Found";
+    if (els.cleanSub) els.cleanSub.textContent = "All checked layers, persistence hooks, and inspected user locations passed audit.";
     if (els.phaseTicker) els.phaseTicker.textContent = "Scan complete — zero hidden threats found.";
     setNeuralState("clean");
   }
@@ -579,7 +1240,7 @@
     if (els.idleCard) els.idleCard.classList.add("hidden");
     if (els.threatsContainer) els.threatsContainer.classList.remove("hidden");
     if (els.threatsBadge) els.threatsBadge.textContent = `${currentThreats.length} Threat${currentThreats.length === 1 ? "" : "s"}`;
-    if (els.phaseTicker) els.phaseTicker.textContent = `${currentThreats.length} threat(s) detected. Review forensic proof and eliminate below.`;
+    if (els.phaseTicker) els.phaseTicker.textContent = `${currentThreats.length} threat(s) detected. Review forensic proof and quarantine safely below.`;
     setNeuralState("threat-found");
 
     renderThreatList();
@@ -598,7 +1259,6 @@
       const pillClass = isCrit ? "vr-pill-critical" : "vr-pill-suspicious";
       const pillLabel = isCrit ? "CRITICAL" : "SUSPICIOUS";
 
-      // Forensic Proof Box (cradle, decoded Base64, entropy, ATT&CK)
       let proofBoxHtml = "";
       if (t.cradle || t.decoded || t.entropy || t.attackId) {
         proofBoxHtml = `
@@ -622,28 +1282,35 @@
             ${t.entropy ? `
               <div class="vr-proof-section">
                 <span class="vr-proof-label">SHANNON ENTROPY:</span>
-                <span class="vr-proof-entropy">${escapeHtml(t.entropy)} bits/byte (High Density / Packed Executable Anomaly)</span>
+                <span class="vr-proof-entropy">${escapeHtml(t.entropy)} bits/byte (High Density / Packed Anomaly)</span>
               </div>
             ` : ""}
           </div>
         `;
       }
 
+      const safeMoveActionHtml = t.supportsSafeMove
+        ? `<button class="btn vr-btn-quarantine vr-btn-quarantine-primary vr-card-del-btn" type="button" title="Safely isolates file in Quarantine Vault with 1-click Undo restore">
+            <span>Quarantine (Safe Move)</span>
+          </button>`
+        : `<span class="vr-manual-pill" title="Process or registry-backed item requires manual verification before terminating or editing">Manual Review Only</span>`;
+
       row.innerHTML = `
         <div class="vr-threat-info">
           <div class="vr-threat-topline">
             <span class="vr-pill ${pillClass}">${pillLabel}</span>
             <span class="vr-threat-name">${escapeHtml(t.name)}</span>
+            ${t.source ? `<span class="vr-threat-source">${escapeHtml(t.source)}</span>` : ""}
             ${t.pid ? `<span class="vr-threat-pid">PID ${t.pid}</span>` : ""}
           </div>
           <div class="vr-detection-badges">
-            <span class="vr-badge-defender" title="Standard signature AV missed this stealth threat due to obfuscation, LOLBin cradle, or anomaly pattern">
+            <span class="vr-badge-defender" title="Obfuscated payloads, LOLBins, or hidden attributes caught by static/behavioral inspection">
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              STATIC SIGNATURE AV (DEFENDER): BYPASSED
+              STATIC SIGNATURE EVASION DETECTED
             </span>
-            <span class="vr-badge-cure" title="C.U.R.E deep heuristic engine captured this threat in real-time">
+            <span class="vr-badge-cure" title="Flagged by C.U.R.E local heuristics">
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-              C.U.R.E HEURISTIC ENGINE: CAUGHT
+              C.U.R.E HEURISTIC ENGINE
             </span>
           </div>
           <div class="vr-threat-path">${escapeHtml(t.path)}</div>
@@ -653,77 +1320,20 @@
           ${proofBoxHtml}
         </div>
         <div class="vr-threat-actions">
-          <button class="btn btn-danger vr-btn-delete" type="button" title="Permanently eliminates malicious file/process">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"/>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-            </svg>
-            <span>Delete Permanently</span>
-          </button>
-          <button class="btn btn-secondary vr-btn-quarantine" type="button" title="Safely moves threat to isolated quarantine vault">
-            <span>Quarantine</span>
-          </button>
+          ${safeMoveActionHtml}
+          <div class="vr-threat-secondary-actions">
+            <button class="vr-secondary-action-btn vr-btn-details" type="button">Details</button>
+            <button class="vr-secondary-action-btn vr-btn-reveal" type="button">Reveal</button>
+          </div>
         </div>
       `;
 
-      // Wire Delete Button with Paw-Swat Animation
-      const delBtn = row.querySelector(".vr-btn-delete");
-      if (delBtn) {
-        delBtn.addEventListener("click", async function () {
-          delBtn.disabled = true;
-          delBtn.textContent = "Purging...";
-
-          // Neural Core purge pulse
-          setNeuralState("scanning");
-
-          // Threat row disintegrates
-          row.classList.add("row-swatting");
-
-          try {
-            await invoke("delete_threat_entry", {
-              id: t.id,
-              filePath: t.path || "",
-              pid: t.pid || null,
-            });
-
-            setTimeout(() => {
-              row.classList.add("row-deleted");
-              setTimeout(() => {
-                row.remove();
-                currentThreats = currentThreats.filter((item) => item.id !== t.id);
-                updateThreatCount(currentThreats.length);
-                if (els.threatsBadge) {
-                  els.threatsBadge.textContent = `${currentThreats.length} Threat${currentThreats.length === 1 ? "" : "s"}`;
-                }
-                if (currentThreats.length === 0) {
-                  showCleanState();
-                }
-              }, 300);
-            }, 600);
-          } catch (err) {
-            row.classList.remove("row-swatting");
-            delBtn.disabled = false;
-            delBtn.textContent = "Retry Deletion";
-
-            // Add or update inline file lock notification badge
-            let lockNotice = row.querySelector(".vr-file-lock-notice");
-            if (!lockNotice) {
-              lockNotice = document.createElement("div");
-              lockNotice.className = "vr-file-lock-notice";
-              const infoCol = row.querySelector(".vr-threat-info");
-              if (infoCol) infoCol.appendChild(lockNotice);
-            }
-            lockNotice.innerHTML = `⚠️ <strong>FILE LOCK ENCOUNTERED:</strong> ${escapeHtml(err)}<br/><span style="opacity: 0.85; font-size: 11px;">A running process or third-party AV is holding an exclusive handle. Click &quot;Retry Deletion&quot; or use &quot;Quarantine&quot; to safely isolate this file.</span>`;
-          }
-        });
-      }
-
-      // Wire Quarantine Button
       const quarBtn = row.querySelector(".vr-btn-quarantine");
       if (quarBtn) {
         quarBtn.addEventListener("click", async function () {
           quarBtn.disabled = true;
-          quarBtn.textContent = "Quarantining...";
+          quarBtn.textContent = "Quarantining…";
+          row.classList.add("row-swatting");
           try {
             await invoke("quarantine_entry", {
               id: t.id,
@@ -731,16 +1341,49 @@
               command: t.path,
             });
             row.classList.add("row-deleted");
-            setTimeout(() => {
+            setTimeout(async () => {
               row.remove();
               currentThreats = currentThreats.filter((item) => item.id !== t.id);
               updateThreatCount(currentThreats.length);
-              if (currentThreats.length === 0) showCleanState();
-            }, 300);
+              await refreshQuarantineCount();
+              if (quarantineVaultOpen) await renderQuarantineVault();
+              if (els.threatsBadge) {
+                els.threatsBadge.textContent = `${currentThreats.length} Threat${currentThreats.length === 1 ? "" : "s"}`;
+              }
+              if (currentThreats.length === 0) {
+                showCleanState();
+              }
+            }, 260);
           } catch (err) {
+            row.classList.remove("row-swatting");
             quarBtn.disabled = false;
-            quarBtn.textContent = "Quarantine";
-            alert("Quarantine error: " + err);
+            quarBtn.textContent = "Retry Quarantine";
+            let lockNotice = row.querySelector(".vr-file-lock-notice");
+            if (!lockNotice) {
+              lockNotice = document.createElement("div");
+              lockNotice.className = "vr-file-lock-notice";
+              const infoCol = row.querySelector(".vr-threat-info");
+              if (infoCol) infoCol.appendChild(lockNotice);
+            }
+            lockNotice.textContent = `Could not move file safely: ${err}. Close any program holding this handle or inspect via Reveal.`;
+          }
+        });
+      }
+
+      const detailsBtn = row.querySelector(".vr-btn-details");
+      if (detailsBtn) {
+        detailsBtn.addEventListener("click", () => openThreatDetails(t));
+      }
+
+      const revealBtn = row.querySelector(".vr-btn-reveal");
+      if (revealBtn) {
+        revealBtn.addEventListener("click", async () => {
+          try {
+            await invoke("reveal_location", { id: t.id });
+          } catch (err) {
+            if (els.phaseTicker) {
+              els.phaseTicker.textContent = "Reveal failed: " + err;
+            }
           }
         });
       }
@@ -749,12 +1392,13 @@
     }
   }
 
-  // Export module globally
   window.CureVirusRescueClean = {
     init: wire,
     startScan: startScanUi,
     onProgress: onProgress,
     onScanDone: onScanDone,
+    getScanOptions: getScanOptions,
+    refreshQuarantine: renderQuarantineVault,
   };
 
   if (document.readyState === "loading") {

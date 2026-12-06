@@ -348,8 +348,32 @@
                       <div class="eyebrow">KERNEL-GRADE THREAT &amp; HEURISTIC ENGINE</div>
                       <h1 class="headline">Virus Rescue</h1>
                       <p class="vr-hero-desc">
-                        Real-time heuristic sweeps for stealth threats Windows Defender misses: obfuscated scripts, LOLBins, RTLO spoofing, system masquerades, and malicious startup persistence.
+                        Real-time heuristic sweeps for stealth threats Windows Defender misses: obfuscated scripts, LOLBins, RTLO spoofing, system masquerades, hidden dot-folders, NTFS ADS streams, and malicious persistence.
                       </p>
+                    </div>
+                    <div class="vr-scope-bar" id="vr-scope-bar">
+                      <div class="vr-mode-pills" role="group" aria-label="Scan depth mode">
+                        <button class="vr-mode-pill is-active" type="button" data-mode="quick" id="vr-mode-quick">Quick Sweep</button>
+                        <button class="vr-mode-pill" type="button" data-mode="deep" id="vr-mode-deep">Deep + Hidden</button>
+                        <button class="vr-mode-pill" type="button" data-mode="custom" id="vr-mode-custom">Custom Folder</button>
+                      </div>
+                      <button class="vr-pick-folder-btn" id="vr-pick-folder-btn" type="button" title="Select a specific folder or USB drive to inspect recursively">
+                        <span>Pick Folder…</span>
+                      </button>
+                      <span class="vr-custom-path-chip hidden" id="vr-custom-path-chip">
+                        <span id="vr-custom-path-text"></span>
+                        <button type="button" class="vr-chip-clear" id="vr-custom-path-clear" aria-label="Clear custom folder">×</button>
+                      </span>
+                      <div class="vr-toggle-group">
+                        <label class="vr-toggle-pill" for="vr-opt-hidden">
+                          <input id="vr-opt-hidden" type="checkbox" checked />
+                          <span>Dot-Dirs &amp; Hidden</span>
+                        </label>
+                        <label class="vr-toggle-pill" for="vr-opt-ads">
+                          <input id="vr-opt-ads" type="checkbox" checked />
+                          <span>NTFS ADS Streams</span>
+                        </label>
+                      </div>
                     </div>
                     <div class="vr-actions-row">
                       <button class="vr-primary-scan-btn" id="xray-start-btn" type="button">
@@ -357,6 +381,9 @@
                           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                         </svg>
                         <span id="vr-scan-btn-text">Scan System for Threats</span>
+                      </button>
+                      <button class="vr-secondary-action-btn vr-cancel-btn hidden" id="vr-cancel-scan-btn" type="button">
+                        <span>Cancel Scan</span>
                       </button>
                       <button class="vr-test-threat-btn" id="vr-drop-test-btn" type="button" title="Generates a harmless test script in %TEMP% flagged by heuristics to test detection">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
@@ -383,6 +410,10 @@
                         </svg>
                         <span>Custom Rules</span>
                       </button>
+                      <button class="vr-secondary-action-btn" id="vr-quarantine-toggle-btn" type="button" title="View safely quarantined files, 1-click Undo restore, or confirmed purge">
+                        <span>Quarantine Vault</span>
+                        <span class="vr-q-count-pill" id="vr-quarantine-count">0</span>
+                      </button>
                       <button class="btn xr-secondary hidden" id="scan-retry" type="button">Retry scan</button>
                     </div>
                     <div class="vr-progress-section">
@@ -394,22 +425,22 @@
                         <div class="vr-stage-pill" id="vr-stage-1" data-stage="1">
                           <span class="vr-stage-status-icon">○</span>
                           <span class="vr-stage-num">01</span>
-                          <span class="vr-stage-text">MEMORY &amp; PROCESSES</span>
+                          <span class="vr-stage-text">MEMORY</span>
                         </div>
                         <div class="vr-stage-pill" id="vr-stage-2" data-stage="2">
                           <span class="vr-stage-status-icon">○</span>
                           <span class="vr-stage-num">02</span>
-                          <span class="vr-stage-text">PERSISTENCE HOOKS</span>
+                          <span class="vr-stage-text">PERSISTENCE</span>
                         </div>
                         <div class="vr-stage-pill" id="vr-stage-3" data-stage="3">
                           <span class="vr-stage-status-icon">○</span>
                           <span class="vr-stage-num">03</span>
-                          <span class="vr-stage-text">SHANNON ENTROPY</span>
+                          <span class="vr-stage-text">ENTROPY &amp; PE</span>
                         </div>
                         <div class="vr-stage-pill" id="vr-stage-4" data-stage="4">
                           <span class="vr-stage-status-icon">○</span>
                           <span class="vr-stage-num">04</span>
-                          <span class="vr-stage-text">DE-OBFUSCATOR &amp; LOLBINS</span>
+                          <span class="vr-stage-text">LOLBINS &amp; ADS</span>
                         </div>
                       </div>
                       <div class="vr-phase-ticker" id="vr-phase-ticker">Ready to scan — click "Scan System for Threats" to begin</div>
@@ -724,11 +755,23 @@
               </div>
 
               <section class="vr-findings-section" id="rescue-results">
+                <!-- Honest Scan Coverage Strip -->
+                <div class="vr-coverage-strip hidden" id="vr-coverage-strip">
+                  <div class="vr-coverage-head">
+                    <div class="vr-coverage-title-wrap">
+                      <span class="vr-coverage-badge" id="vr-coverage-badge">COVERAGE</span>
+                      <span class="vr-coverage-summary" id="vr-coverage-summary"></span>
+                    </div>
+                    <div class="vr-coverage-meta" id="vr-coverage-meta"></div>
+                  </div>
+                  <div class="vr-coverage-chips" id="vr-coverage-chips"></div>
+                </div>
+
                 <!-- Idle State Card -->
                 <div class="vr-idle-card" id="vr-idle-card">
                   <div class="vr-idle-shield">🛡️</div>
                   <h2>Ready to Inspect Your System</h2>
-                  <p>Click "Scan System for Threats" to run deep heuristics across Temp, Startup, Downloads, registry autoruns, and active non-system processes.</p>
+                  <p>Select Quick Sweep, Deep + Hidden, or Custom Folder above, then click "Scan System for Threats" to audit memory, persistence, hidden dot-folders, and NTFS streams.</p>
                 </div>
 
                 <!-- Clean State Card -->
@@ -739,8 +782,8 @@
                     </svg>
                   </div>
                   <div class="vr-clean-info">
-                    <h2 class="vr-clean-title">System Clean — No Hidden Threats Found</h2>
-                    <p class="vr-clean-sub">All critical system layers, background persistence entries, and high-risk user locations passed inspection. Zero rootkits, masquerades, or Defender-bypass scripts detected.</p>
+                    <h2 class="vr-clean-title" id="vr-clean-title">System Clean — No Hidden Threats Found</h2>
+                    <p class="vr-clean-sub" id="vr-clean-sub">All checked layers, persistence hooks, and inspected user locations passed audit.</p>
                   </div>
                 </div>
 
@@ -751,9 +794,25 @@
                       <h2 class="vr-threats-title">Detected Threats for Review</h2>
                       <span class="vr-threats-badge" id="vr-threats-badge">0 threats</span>
                     </div>
-                    <button class="vr-delete-all-btn" id="vr-delete-all-btn" type="button">Eliminate All Threats</button>
+                    <button class="vr-delete-all-btn vr-quarantine-all-btn" id="vr-delete-all-btn" type="button" title="Safely move all file-backed threats into Quarantine (reversible 1-click Undo)">Quarantine All Safe-Move Threats</button>
                   </div>
                   <div class="vr-threats-list" id="xr-result-findings"></div>
+                </div>
+
+                <!-- Quarantine & Recovery Vault Panel -->
+                <div class="vr-quarantine-panel hidden" id="vr-quarantine-panel">
+                  <div class="vr-threats-header">
+                    <div class="vr-threats-title-group">
+                      <h2 class="vr-quarantine-title">Quarantine &amp; Recovery Vault</h2>
+                      <span class="vr-quarantine-sub">Files isolated with SHA-256 &amp; ACL snapshots. Restore anytime with 1-click Undo.</span>
+                    </div>
+                    <div class="vr-quarantine-head-actions">
+                      <button class="vr-secondary-action-btn" id="vr-q-refresh-btn" type="button"><span>Refresh</span></button>
+                      <button class="vr-secondary-action-btn" id="vr-q-open-btn" type="button"><span>Open Folder</span></button>
+                      <button class="vr-secondary-action-btn" id="vr-q-close-btn" type="button"><span>Close</span></button>
+                    </div>
+                  </div>
+                  <div class="vr-quarantine-list" id="vr-quarantine-list"></div>
                 </div>
 
                 <!-- Hidden compatibility anchors for legacy event hooks -->
@@ -1336,10 +1395,24 @@
 
                     <!-- Interactive Drive Selector Grid -->
                     <div class="sm-drives-section">
-                      <div class="sm-drives-title">SELECT DRIVE TO SCAN</div>
+                      <div class="sm-drives-title">SELECT DRIVE OR FOLDER TO SCAN</div>
                       <div class="sm-drives-grid" id="sm-drives-grid">
                         <!-- Populated dynamically via storage_available_roots -->
                       </div>
+                    </div>
+
+                    <div class="sm-options-row" id="sm-options-row">
+                      <div class="vr-mode-pills" role="group" aria-label="Storage scan mode">
+                        <button class="vr-mode-pill is-active" type="button" data-sm-mode="quick" id="sm-mode-quick">Quick Scan</button>
+                        <button class="vr-mode-pill" type="button" data-sm-mode="deep" id="sm-mode-deep">Deep + Duplicates</button>
+                      </div>
+                      <button class="vr-pick-folder-btn" id="sm-pick-folder-btn" type="button" title="Pick a custom folder or drive path to measure">
+                        <span>Pick Custom Folder…</span>
+                      </button>
+                      <span class="vr-custom-path-chip hidden" id="sm-custom-root-chip">
+                        <span id="sm-custom-root-text"></span>
+                        <button type="button" class="vr-chip-clear" id="sm-custom-root-clear" aria-label="Clear custom scan folder">×</button>
+                      </span>
                     </div>
 
                     <div class="sm-actions-row">
@@ -1574,28 +1647,61 @@
                 </div>
               </div>
 
+              <!-- Block 2.5: Honest Storage Coverage & Hidden Files Summary -->
+              <div class="sm-coverage-strip hidden" id="sm-coverage-strip">
+                <div class="vr-coverage-head">
+                  <div class="vr-coverage-title-wrap">
+                    <span class="vr-coverage-badge" id="sm-cov-badge">MEASUREMENT</span>
+                    <span class="vr-coverage-summary" id="sm-cov-summary"></span>
+                  </div>
+                  <div class="vr-coverage-meta" id="sm-cov-meta"></div>
+                </div>
+              </div>
+
               <!-- Block 3: Highest Space Consumers (Folders & Large Files) -->
               <section class="sm-consumers-section" id="sm-consumers-section">
                 <div class="sm-consumers-card">
                   <div class="sm-consumers-header">
                     <div class="sm-title-group">
-                      <h2 class="sm-section-title">Highest Space Consumers (Folders & Large Files)</h2>
+                      <h2 class="sm-section-title">Highest Space Consumers (Folders &amp; Large Files)</h2>
                       <span class="sm-section-subtitle">Folders and heavy files taking the most gigabytes on this drive</span>
                     </div>
-                    <div class="sm-count-badge" id="sm-consumers-badge">0 items</div>
+                    <div class="sm-header-right">
+                      <div class="sm-filter-bar" id="sm-filter-bar" role="group" aria-label="Filter space consumers">
+                        <button class="sm-filter-btn is-active" type="button" data-sm-filter="all">All</button>
+                        <button class="sm-filter-btn" type="button" data-sm-filter="folders">Folders</button>
+                        <button class="sm-filter-btn" type="button" data-sm-filter="files">Files</button>
+                        <button class="sm-filter-btn" type="button" data-sm-filter="hidden">Hidden / System</button>
+                      </div>
+                      <div class="sm-count-badge" id="sm-consumers-badge">0 items</div>
+                    </div>
                   </div>
 
                   <!-- Idle State Card -->
                   <div class="sm-idle-card" id="sm-consumers-idle">
                     <div class="sm-idle-icon">💾</div>
-                    <h2>Ready to Discover Large Folders & Files</h2>
-                    <p>Click "Scan Selected Drive" above to uncover multi-gigabyte developer caches (.codex, .gradle, .android), heavy downloads, and large files.</p>
+                    <h2>Ready to Discover Large Folders &amp; Files</h2>
+                    <p>Click "Scan Selected Drive" above to uncover multi-gigabyte developer caches (.codex, .gradle, .android), hidden system files, and large files.</p>
                   </div>
 
                   <!-- Populated Consumers List -->
                   <div class="sm-consumers-list hidden" id="sm-consumers-list">
                     <!-- Populated dynamically via storage-clean.js -->
                   </div>
+                </div>
+              </section>
+
+              <!-- Block 3.5: Verified Duplicates (Deep Scan) -->
+              <section class="sm-duplicates-section hidden" id="sm-duplicates-section">
+                <div class="sm-consumers-card">
+                  <div class="sm-consumers-header">
+                    <div class="sm-title-group">
+                      <h2 class="sm-section-title">Verified Byte-Identical Duplicates</h2>
+                      <span class="sm-section-subtitle" id="sm-dupes-subtitle">Verified by full SHA-256 content hash — never matched on size alone</span>
+                    </div>
+                    <div class="sm-count-badge" id="sm-dupes-badge">0 sets</div>
+                  </div>
+                  <div class="sm-consumers-list" id="sm-dupes-list"></div>
                 </div>
               </section>
 
@@ -2977,6 +3083,42 @@
         </div>
         <div class="op-modal-foot">
           <button class="operator-action-btn btn-secondary" id="xray-defender-modal-done" type="button">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Quarantine Permanent Delete Confirmation Modal -->
+    <div class="op-modal-overlay hidden" id="vr-purge-modal" role="alertdialog" aria-modal="true" aria-labelledby="vr-purge-title">
+      <div class="op-modal-card">
+        <div class="op-modal-head">
+          <div class="op-modal-title" id="vr-purge-title">Confirm Permanent Purge from Quarantine</div>
+          <button class="ghost-btn icon-only" id="vr-purge-close" type="button">Close</button>
+        </div>
+        <div class="op-modal-body">
+          <p id="vr-purge-desc">This permanently removes the already-quarantined file and cannot be undone.</p>
+          <div class="op-confirmation-input-wrap">
+            <label for="vr-purge-input">Type <code>DELETE</code> to confirm permanent removal:</label>
+            <input class="op-confirmation-input" id="vr-purge-input" type="text" placeholder="DELETE" autocomplete="off" />
+          </div>
+          <div class="vr-purge-error hidden" id="vr-purge-error"></div>
+        </div>
+        <div class="op-modal-foot">
+          <button class="operator-action-btn btn-secondary" id="vr-purge-cancel" type="button">Cancel</button>
+          <button class="operator-action-btn btn-danger" id="vr-purge-confirm" type="button" disabled>Delete Permanently</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Threat Forensic Details Modal -->
+    <div class="op-modal-overlay hidden" id="vr-details-modal" role="dialog" aria-modal="true" aria-labelledby="vr-details-title">
+      <div class="op-modal-card">
+        <div class="op-modal-head">
+          <div class="op-modal-title" id="vr-details-title">Forensic Artifact Details</div>
+          <button class="ghost-btn icon-only" id="vr-details-close" type="button">Close</button>
+        </div>
+        <div class="op-modal-body" id="vr-details-body"></div>
+        <div class="op-modal-foot">
+          <button class="operator-action-btn btn-secondary" id="vr-details-done" type="button">Close</button>
         </div>
       </div>
     </div>

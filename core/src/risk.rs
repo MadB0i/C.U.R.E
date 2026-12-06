@@ -1704,6 +1704,7 @@ mod tests {
             IfeoDebugger,
             AppInitDlls,
             ComHijack,
+            FileHeuristic,
         ] {
             let info = attack_info_for(&source);
             assert!(!info.id.is_empty(), "missing ATT&CK id for {source:?}");

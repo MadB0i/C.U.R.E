@@ -1632,7 +1632,15 @@
     }
     window.CureSweep.start();
     try {
-      const summary = await invoke("run_auto_scan");
+      const scanOpts =
+        window.CureVirusRescueClean &&
+        typeof window.CureVirusRescueClean.getScanOptions === "function"
+          ? window.CureVirusRescueClean.getScanOptions()
+          : null;
+      const summary = await invoke(
+        "run_auto_scan",
+        scanOpts ? { options: scanOpts } : undefined,
+      );
       if (token !== scanToken) return;
       scanDurationMs = Math.round(performance.now() - scanStartedAt);
       clearInterval(elapsedTimer);
@@ -1706,6 +1714,8 @@
       }
     }
     if (retry) retry.classList.toggle("hidden", phase !== "failed");
+    const vrCancel = document.getElementById("vr-cancel-scan-btn");
+    if (vrCancel) vrCancel.classList.toggle("hidden", phase !== "running");
     if (review) {
       const found = summary ? troubleCounts(summary).findings : 0;
       review.classList.toggle("hidden", !(phase === "done" && found > 0));

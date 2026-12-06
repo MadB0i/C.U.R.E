@@ -72,6 +72,13 @@ pub const TECHNIQUE_COM_HIJACK: AttackTechnique = AttackTechnique {
     url: "https://attack.mitre.org/techniques/T1546/015/",
 };
 
+pub const TECHNIQUE_FILE_HEURISTIC: AttackTechnique = AttackTechnique {
+    id: "T1204.002",
+    name: "User Execution: Malicious File",
+    tactic: "Execution",
+    url: "https://attack.mitre.org/techniques/T1204/002/",
+};
+
 /// Typed entry point — prefer this over the string form so new
 /// [`PersistenceSource`](crate::model::PersistenceSource) variants are a
 /// compile error here until mapped.
@@ -86,6 +93,7 @@ pub fn technique_for(source: &crate::model::PersistenceSource) -> Option<&'stati
         IfeoDebugger => &TECHNIQUE_IFEO,
         AppInitDlls => &TECHNIQUE_APPINIT,
         ComHijack => &TECHNIQUE_COM_HIJACK,
+        FileHeuristic => &TECHNIQUE_FILE_HEURISTIC,
     })
 }
 
@@ -104,6 +112,7 @@ pub fn technique_for_source(source: &str) -> Option<&'static AttackTechnique> {
         "IfeoDebugger" | "ifeo-debugger" => Some(&TECHNIQUE_IFEO),
         "AppInitDlls" | "appinit-dlls" => Some(&TECHNIQUE_APPINIT),
         "ComHijack" | "com-hijack" => Some(&TECHNIQUE_COM_HIJACK),
+        "FileHeuristic" | "file-heuristic" => Some(&TECHNIQUE_FILE_HEURISTIC),
         _ => None,
     }
 }
