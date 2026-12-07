@@ -1,0 +1,6 @@
+[mcp_servers.codex_helper]
+command = "npx"
+args = ["-y", "synthetic-codex-mcp"]
+
+[mcp_servers.codex_helper.env]
+CODEX_MODE = "readonly"

@@ -835,7 +835,19 @@
 .ar-actions-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ar-actions-row .ar-primary-scan-btn,
+.ar-actions-row .vr-pick-folder-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ar-actions-row .vr-custom-path-chip {
+  max-width: 100%;
+  min-width: 0;
 }
 
 .ar-primary-scan-btn {
@@ -1035,6 +1047,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   padding-bottom: 12px;
 }
@@ -6044,4 +6057,220 @@
 
 :root[data-theme="light"] .sidebar .nav-item[aria-current="true"] svg {
   stroke: #0369a1;
+}
+
+
+/* ==========================================================================
+   AI AGENT RADAR READ-ONLY INVENTORY PANELS (MCP, SECRETS, INSTALLED, INCOMPLETE)
+   ========================================================================== */
+
+.ar-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ar-last-checked {
+  font-size: 11.5px;
+  font-family: var(--font-mono, monospace);
+  color: #94a3b8;
+}
+
+.ar-inventory-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ar-evidence-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
+.ar-evidence-badge.level-observed {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+}
+
+.ar-evidence-badge.level-correlated {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+}
+
+.ar-evidence-badge.level-unknown {
+  border-color: rgba(148, 163, 184, 0.45);
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.ar-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ar-fact-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+}
+
+.ar-env-chip {
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(168, 85, 247, 0.16);
+  border: 1px solid rgba(168, 85, 247, 0.38);
+  color: #e9d5ff;
+}
+
+.ar-secret-masked-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(244, 63, 94, 0.22);
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  color: #fda4af;
+}
+
+.ar-meta-subline {
+  font-size: 12px;
+  color: #94a3b8;
+  word-break: break-word;
+}
+
+.ar-empty-subrow {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.ar-incomplete-card {
+  border-color: rgba(245, 158, 11, 0.42) !important;
+}
+
+.ar-incomplete-row {
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+
+/* Light Theme Overrides for Agent Radar Inventory */
+:root[data-theme="light"] .ar-last-checked,
+:root[data-theme="light"] .ar-meta-subline,
+:root[data-theme="light"] .ar-item-path,
+:root[data-theme="light"] .ar-empty-subrow {
+  color: #475569 !important;
+}
+
+:root[data-theme="light"] .ar-grouped-item,
+:root[data-theme="light"] .ar-empty-subrow {
+  background: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+:root[data-theme="light"] .ar-agent-name {
+  color: #0f172a !important;
+}
+
+:root[data-theme="light"] .ar-item-path {
+  background: #eef2f7 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+:root[data-theme="light"] .ar-spec-pill,
+:root[data-theme="light"] .ar-fact-chip {
+  background: #e2e8f0 !important;
+  border-color: #cbd5e1 !important;
+  color: #1e293b !important;
+}
+
+:root[data-theme="light"] .ar-env-chip {
+  background: #ede9fe !important;
+  border-color: #c4b5fd !important;
+  color: #5b21b6 !important;
+}
+
+:root[data-theme="light"] .ar-evidence-badge.level-observed,
+:root[data-theme="light"] .ar-trust-verified {
+  background: #d1fae5 !important;
+  border-color: #34d399 !important;
+  color: #065f46 !important;
+}
+
+:root[data-theme="light"] .ar-evidence-badge.level-correlated,
+:root[data-theme="light"] .ar-trust-unverified {
+  background: #fef3c7 !important;
+  border-color: #f59e0b !important;
+  color: #92400e !important;
+}
+
+:root[data-theme="light"] .ar-evidence-badge.level-unknown {
+  background: #e2e8f0 !important;
+  border-color: #94a3b8 !important;
+  color: #334155 !important;
+}
+
+:root[data-theme="light"] .ar-secret-masked-pill,
+:root[data-theme="light"] .ar-trust-suspicious {
+  background: #fee2e2 !important;
+  border-color: #f87171 !important;
+  color: #991b1b !important;
+}
+
+:root[data-theme="light"] .ar-btn-reveal {
+  background: #e0f2fe !important;
+  border-color: #7dd3fc !important;
+  color: #075985 !important;
+}
+
+:root[data-theme="light"] .ar-btn-stop {
+  background: #fee2e2 !important;
+  border-color: #f87171 !important;
+  color: #991b1b !important;
+}
+
+:root[data-theme="light"] .ar-incomplete-row {
+  background: #fffbeb !important;
+  border-color: #f59e0b !important;
+}
+
+.sm-count-badge,
+.ar-evidence-badge,
+.ar-secret-masked-pill,
+.ar-badge-type,
+.ar-badge-trust {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:root[data-theme="light"] .ar-agents-header {
+  border-bottom-color: #e2e8f0 !important;
+}
+
+:root[data-theme="light"] .ar-status-row .ar-phase-ticker {
+  color: #334155 !important;
 }

@@ -138,7 +138,7 @@
                       <div class="eyebrow">KERNEL-GRADE AI AGENT &amp; BOT DETECTION</div>
                       <h1 class="headline">AI Agent &amp; Bot Scanner</h1>
                       <p class="ar-hero-desc">
-                        Real-time discovery for active coding agents, local model servers (Ollama), and automation bots. Groups child processes with Authenticode signature verification and instant termination control.
+                        Read-only audit of active coding agents, installed homes, MCP servers, masked secret exposure, and AI editor extensions. Never runs tools or reads chat history.
                       </p>
                     </div>
                     <div class="ar-actions-row">
@@ -149,12 +149,22 @@
                         </svg>
                         <span id="ar-scan-btn-text">Scan Active Agents</span>
                       </button>
+                      <button class="vr-pick-folder-btn" id="ar-pick-ws-btn" type="button" title="Select a project folder to include .mcp.json and .env secret exposure checks">
+                        <span>Pick Workspace (.env / MCP)…</span>
+                      </button>
+                      <span class="vr-custom-path-chip hidden" id="ar-ws-chip">
+                        <span id="ar-ws-text"></span>
+                        <button type="button" class="vr-chip-clear" id="ar-ws-clear" aria-label="Clear workspace folder">×</button>
+                      </span>
                     </div>
                     <div class="ar-progress-section">
                       <div class="ar-progress-track">
                         <div class="ar-progress-bar" id="ar-progress-bar" style="width: 0%;"></div>
                       </div>
-                      <div class="ar-phase-ticker" id="ar-phase-ticker">Ready to scan — click "Scan Active Agents" to inspect memory</div>
+                      <div class="ar-status-row">
+                        <div class="ar-phase-ticker" id="ar-phase-ticker">Ready to scan — click "Scan Active Agents" to inspect memory &amp; configs</div>
+                        <span class="ar-last-checked" id="ar-last-checked">Last checked: not scanned yet</span>
+                      </div>
                     </div>
                   </div>
 
@@ -293,11 +303,23 @@
 
               <!-- Grouped Agents List Section -->
               <section class="ar-findings-section" id="ar-findings-section">
+                <!-- Honest Coverage Strip (Read-Only Agent Inventory) -->
+                <div class="vr-coverage-strip hidden" id="ar-coverage-strip">
+                  <div class="vr-coverage-head">
+                    <div class="vr-coverage-title-wrap">
+                      <span class="vr-coverage-badge" id="ar-coverage-badge">COVERAGE</span>
+                      <span class="vr-coverage-summary" id="ar-coverage-summary"></span>
+                    </div>
+                    <div class="vr-coverage-meta" id="ar-coverage-meta"></div>
+                  </div>
+                  <div class="vr-coverage-chips" id="ar-coverage-chips"></div>
+                </div>
+
                 <!-- Idle State Card -->
                 <div class="ar-idle-card" id="ar-idle-card">
                   <div class="ar-idle-icon">🤖</div>
-                  <h2>Ready to Scan AI Agents &amp; Model Servers</h2>
-                  <p>Click "Scan Active Agents" to inspect memory for Claude Code, Cursor, Antigravity, Ollama, and local automation bots.</p>
+                  <h2>Ready to Scan AI Agents &amp; Config Exposure</h2>
+                  <p>Click "Scan Active Agents" to inspect running processes, installed agent homes, MCP servers, masked .env secret exposure, and AI editor extensions.</p>
                 </div>
 
                 <!-- Clean Empty State Card -->
@@ -308,8 +330,8 @@
                     </svg>
                   </div>
                   <div class="ar-clean-info">
-                    <h2 class="ar-clean-title">No Active AI Agents Running</h2>
-                    <p class="ar-clean-sub">Zero background coding agents, local LLM servers, or automation bots detected in memory.</p>
+                    <h2 class="ar-clean-title" id="ar-clean-title">No Active AI Agents Running</h2>
+                    <p class="ar-clean-sub" id="ar-clean-sub">Zero background coding agents, local LLM servers, or automation bots detected in memory.</p>
                   </div>
                 </div>
 
@@ -322,6 +344,69 @@
                     </div>
                   </div>
                   <div class="ar-grouped-list" id="ar-grouped-list"></div>
+                </div>
+
+                <!-- Grouped Read-Only Agent Inventory Panels -->
+                <div class="ar-inventory-panels hidden" id="ar-inventory-panels">
+                  <!-- MCP Server Inventory -->
+                  <div class="ar-agents-card" id="ar-mcp-card">
+                    <div class="ar-agents-header">
+                      <div class="ar-agents-title-group">
+                        <h2 class="ar-agents-title">MCP Server Inventory</h2>
+                        <span class="ar-agents-subtitle">Read-only parse of MCP client configs (env var names only, never executed)</span>
+                      </div>
+                      <span class="sm-count-badge" id="ar-mcp-badge">0 servers</span>
+                    </div>
+                    <div class="ar-grouped-list" id="ar-mcp-list"></div>
+                  </div>
+
+                  <!-- Masked Secret Exposure -->
+                  <div class="ar-agents-card" id="ar-secrets-card">
+                    <div class="ar-agents-header">
+                      <div class="ar-agents-title-group">
+                        <h2 class="ar-agents-title">Secret Exposure Audit (Masked)</h2>
+                        <span class="ar-agents-subtitle">Key-like values inside agent configs &amp; selected workspace .env files (values never displayed or logged)</span>
+                      </div>
+                      <span class="sm-count-badge" id="ar-secrets-badge">0 found</span>
+                    </div>
+                    <div class="ar-grouped-list" id="ar-secrets-list"></div>
+                  </div>
+
+                  <!-- Installed Agent Homes -->
+                  <div class="ar-agents-card" id="ar-installed-card">
+                    <div class="ar-agents-header">
+                      <div class="ar-agents-title-group">
+                        <h2 class="ar-agents-title">Installed AI Config Folders</h2>
+                        <span class="ar-agents-subtitle">Existence, modified time &amp; size class only — conversation contents never read</span>
+                      </div>
+                      <span class="sm-count-badge" id="ar-installed-badge">0 folders</span>
+                    </div>
+                    <div class="ar-grouped-list" id="ar-installed-list"></div>
+                  </div>
+
+                  <!-- Editor Extensions & Agent Persistence -->
+                  <div class="ar-agents-card" id="ar-ext-persist-card">
+                    <div class="ar-agents-header">
+                      <div class="ar-agents-title-group">
+                        <h2 class="ar-agents-title">Editor AI Extensions &amp; Agent Persistence</h2>
+                        <span class="ar-agents-subtitle">VS Code / Cursor / Antigravity extension manifests and startup persistence references</span>
+                      </div>
+                      <span class="sm-count-badge" id="ar-ext-persist-badge">0 items</span>
+                    </div>
+                    <div class="ar-grouped-list" id="ar-ext-persist-list"></div>
+                  </div>
+
+                  <!-- INCOMPLETE Locations -->
+                  <div class="ar-agents-card ar-incomplete-card hidden" id="ar-incomplete-card">
+                    <div class="ar-agents-header">
+                      <div class="ar-agents-title-group">
+                        <h2 class="ar-agents-title">INCOMPLETE — Unchecked or Skipped Locations</h2>
+                        <span class="ar-agents-subtitle">Files or folders skipped due to permissions, malformed JSON, size limits, or unselected workspace</span>
+                      </div>
+                      <span class="sm-count-badge" id="ar-incomplete-badge">0 skipped</span>
+                    </div>
+                    <div class="ar-grouped-list" id="ar-incomplete-list"></div>
+                  </div>
                 </div>
               </section>
             </div>

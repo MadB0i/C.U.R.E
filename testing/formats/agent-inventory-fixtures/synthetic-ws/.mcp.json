@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "synthetic-mcp-fs": {
+      "command": "npx",
+      "args": ["-y", "@example/synthetic-fs", "C:\\FixtureWorkspace"],
+      "env": {
+        "SYNTHETIC_ROOT": "C:\\FixtureWorkspace",
+        "MCP_TOKEN": "${MCP_TOKEN}"
+      }
+    }
+  }
+}
