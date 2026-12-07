@@ -699,6 +699,9 @@ fn cmd_scan(
         }
     }
 
+    let sig_cache_path = paths.data_dir.join("sig-cache.json");
+    let _ = cure_core::signature::load_signature_cache(&sig_cache_path);
+
     let custom_rules = cure_core::custom_rules::load_rules_from_dir(&paths.data_dir.join("rules"));
     if !custom_rules.is_empty() && !is_structured {
         println!(
@@ -762,6 +765,7 @@ fn cmd_scan(
     }
 
     let score_ms = t_score.elapsed().as_millis();
+    let _ = cure_core::signature::save_signature_cache(&sig_cache_path);
 
     if let Some(ref fmt) = format_clean {
         if fmt == "sarif" || fmt == "json" {

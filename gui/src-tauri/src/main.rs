@@ -365,6 +365,8 @@ async fn run_auto_scan(
     let mut scanned_count: usize = 0;
     let data_dir = resolve_data_dir();
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data dir: {e}"))?;
+    let sig_cache_path = data_dir.join("sig-cache.json");
+    let _ = cure_core::signature::load_signature_cache(&sig_cache_path);
     let _ = app.emit(
         "scan-progress",
         serde_json::json!({
@@ -1174,6 +1176,7 @@ async fn run_auto_scan(
     );
 
     emit_stage(&app, "done", "Saving baseline");
+    let _ = cure_core::signature::save_signature_cache(&sig_cache_path);
     baseline::save_baseline(&data_dir.join("baseline.json"), &entries)
         .map_err(|e| format!("cannot write baseline: {e}"))?;
     let total = scanned_count;
@@ -1556,6 +1559,8 @@ async fn export_report(format: String, redact: bool) -> Result<String, String> {
     }
     let data_dir = resolve_data_dir();
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data dir: {e}"))?;
+    let sig_cache_path = data_dir.join("sig-cache.json");
+    let _ = cure_core::signature::load_signature_cache(&sig_cache_path);
     let mut entries: Vec<PersistenceEntry> = Vec::new();
     let mut coverage: Vec<CoverageRow> = Vec::new();
     #[cfg(windows)]
@@ -1857,6 +1862,8 @@ async fn export_incident_report(
     }
     let data_dir = resolve_data_dir();
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data dir: {e}"))?;
+    let sig_cache_path = data_dir.join("sig-cache.json");
+    let _ = cure_core::signature::load_signature_cache(&sig_cache_path);
     // Fresh persistence scoring so the export's findings stand on their own.
     let mut entries: Vec<PersistenceEntry> = Vec::new();
     #[cfg(windows)]

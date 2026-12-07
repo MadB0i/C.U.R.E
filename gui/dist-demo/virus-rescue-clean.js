@@ -216,9 +216,49 @@
     }
   }
 
+  function syncCatState(state, progressPct) {
+    if (!window.CureCat || !els.catComp) return;
+    window.CureCat.setState(els.catComp, state);
+    if (typeof progressPct === "number") {
+      window.CureCat.setScanProgress(els.catComp, progressPct);
+    }
+  }
+
+  function triggerCatSwat(nextState) {
+    if (!window.CureCat || !els.catComp) return;
+    window.CureCat.swat(els.catComp, nextState || (currentThreats.length <= 1 ? "clean" : "threat-found"));
+  }
+
+  function bumpVaultCounter() {
+    if (!els.quarantineCount) return;
+    els.quarantineCount.classList.remove("is-bumping");
+    void els.quarantineCount.offsetWidth;
+    els.quarantineCount.classList.add("is-bumping");
+    setTimeout(() => {
+      if (els.quarantineCount) els.quarantineCount.classList.remove("is-bumping");
+    }, 450);
+  }
+
+  function showModalAnimated(modalEl, focusEl) {
+    if (!modalEl) return;
+    modalEl.classList.remove("is-closing");
+    modalEl.classList.remove("hidden");
+    if (focusEl) focusEl.focus();
+  }
+
+  function closeModalAnimated(modalEl) {
+    if (!modalEl || modalEl.classList.contains("hidden")) return;
+    modalEl.classList.add("is-closing");
+    setTimeout(() => {
+      modalEl.classList.remove("is-closing");
+      modalEl.classList.add("hidden");
+    }, 170);
+  }
+
   function setNeuralState(state) {
     const core = document.getElementById("vr-neural-core");
     const statusText = document.getElementById("neural-status-text");
+    syncCatState(state);
     if (!core) return;
     core.classList.remove("is-scanning", "is-clean", "is-threat");
     if (state === "scanning") {
@@ -419,13 +459,19 @@
       return;
     }
 
-    for (const rec of committed) {
+    for (const [idx, rec] of committed.entries()) {
       const row = document.createElement("div");
       row.className = "vr-q-row";
       row.dataset.id = rec.id;
+      row.style.setProperty("--stagger-idx", String(Math.min(idx, 10)));
 
       const shaShort = rec.sha256_hex ? String(rec.sha256_hex).slice(0, 16) + "…" : "n/a";
-      const aclText = rec.acl_captured ? "ACL saved" : "No ACL";
+      const aclText = rec.source === "ntfs-ads"
+        ? "Host file preserved"
+        : (rec.acl_captured ? "ACL saved" : "No ACL");
+      const adsNote = Array.isArray(rec.security_notes)
+        ? rec.security_notes.find((n) => String(n).includes("NTFS Alternate Data Stream"))
+        : "";
 
       row.innerHTML = `
         <div class="vr-q-info">
@@ -435,6 +481,7 @@
             <span class="vr-q-source">${escapeHtml(rec.source || "")}</span>
           </div>
           <div class="vr-q-path">Original: ${escapeHtml(rec.original_path)}</div>
+          ${adsNote ? `<div class="vr-q-ads-note">${escapeHtml(adsNote)}</div>` : ""}
           <div class="vr-q-meta">
             <span>Size: ${escapeHtml(formatBytes(rec.file_size))}</span>
             <span>SHA-256: <code>${escapeHtml(shaShort)}</code></span>
@@ -453,13 +500,16 @@
         undoBtn.addEventListener("click", async function () {
           undoBtn.disabled = true;
           undoBtn.textContent = "Restoring…";
+          row.classList.add("is-restoring");
           try {
             await invoke("undo_entry", { id: rec.id });
             if (els.phaseTicker) {
               els.phaseTicker.textContent = `Restored ${rec.name} from Quarantine Vault.`;
             }
-            await renderQuarantineVault();
+            bumpVaultCounter();
+            setTimeout(renderQuarantineVault, 220);
           } catch (err) {
+            row.classList.remove("is-restoring");
             undoBtn.disabled = false;
             undoBtn.textContent = "Restore (Undo)";
             if (els.phaseTicker) {
@@ -510,12 +560,11 @@
       els.purgeConfirm.disabled = true;
       els.purgeConfirm.textContent = "Delete Permanently";
     }
-    els.purgeModal.classList.remove("hidden");
-    if (els.purgeInput) els.purgeInput.focus();
+    showModalAnimated(els.purgeModal, els.purgeInput);
   }
 
   function closePurgeModal() {
-    if (els.purgeModal) els.purgeModal.classList.add("hidden");
+    closeModalAnimated(els.purgeModal);
     purgeTargetId = null;
   }
 
@@ -534,16 +583,22 @@
       els.purgeConfirm.disabled = true;
       els.purgeConfirm.textContent = "Deleting…";
     }
+    const purgedId = purgeTargetId;
     try {
       const removedName = await invoke("delete_quarantined_entry", {
-        id: purgeTargetId,
+        id: purgedId,
         confirmPhrase: phrase,
       });
+      const purgedRow = els.quarantineList
+        ? els.quarantineList.querySelector(`.vr-q-row[data-id="${CSS.escape(purgedId)}"]`)
+        : null;
+      if (purgedRow) purgedRow.classList.add("is-purging");
       closePurgeModal();
       if (els.phaseTicker) {
         els.phaseTicker.textContent = `Permanently purged quarantined item: ${removedName || "done"}`;
       }
-      await renderQuarantineVault();
+      bumpVaultCounter();
+      setTimeout(renderQuarantineVault, 220);
     } catch (err) {
       if (els.purgeError) {
         els.purgeError.textContent = String(err);
@@ -557,7 +612,7 @@
   }
 
   function closeDetailsModal() {
-    if (els.detailsModal) els.detailsModal.classList.add("hidden");
+    closeModalAnimated(els.detailsModal);
   }
 
   async function openThreatDetails(threat) {
@@ -571,7 +626,7 @@
     loading.className = "vr-details-loading";
     loading.textContent = "Inspecting file signature, hash, and persistence metadata…";
     els.detailsBody.appendChild(loading);
-    els.detailsModal.classList.remove("hidden");
+    showModalAnimated(els.detailsModal, els.detailsClose);
 
     let details = null;
     if (!threat.pid) {
@@ -640,6 +695,9 @@
 
   function wire() {
     cacheEls();
+    if (window.CureCat && els.catComp) {
+      window.CureCat.render(els.catComp, "idle");
+    }
     setNeuralState("idle");
     setModeUi(scanOptions.mode);
     refreshQuarantineCount();
@@ -838,6 +896,7 @@
           }
           return;
         }
+        triggerCatSwat("scanning");
         let outcome = null;
         try {
           outcome = await invoke("quarantine_all_threats", { ids: safeIds });
@@ -862,6 +921,7 @@
         currentThreats = currentThreats.filter((t) => !movedSet.has(t.id));
         updateThreatCount(currentThreats.length);
         await refreshQuarantineCount();
+        if (movedSet.size > 0) bumpVaultCounter();
         if (quarantineVaultOpen) await renderQuarantineVault();
 
         const movedCount = movedSet.size;
@@ -901,6 +961,18 @@
     clearChoreography();
     cacheEls();
     setNeuralState("scanning");
+    syncCatState("scanning", 10);
+
+    const oldSkel = document.getElementById("vr-scan-skeleton");
+    if (oldSkel) oldSkel.remove();
+    const resHost = document.getElementById("rescue-results");
+    if (resHost) {
+      const skel = document.createElement("div");
+      skel.id = "vr-scan-skeleton";
+      skel.className = "cure-shimmer-card";
+      skel.innerHTML = '<div class="cure-shimmer-bar"></div><div class="cure-shimmer-bar short"></div>';
+      resHost.insertBefore(skel, resHost.firstChild);
+    }
 
     if (els.startBtn) els.startBtn.disabled = true;
     if (els.startBtnText) els.startBtnText.textContent = "Scanning System...";
@@ -1023,6 +1095,7 @@
 
     if (payload.stage && stageWidths[payload.stage] && els.progressBar && choreographyFinished) {
       els.progressBar.style.width = stageWidths[payload.stage];
+      syncCatState("scanning", parseInt(stageWidths[payload.stage], 10));
     }
   }
 
@@ -1039,6 +1112,8 @@
     lastSummary = summary || null;
     clearInterval(elapsedTimer);
     cacheEls();
+    const skel = document.getElementById("vr-scan-skeleton");
+    if (skel) skel.remove();
 
     if (els.startBtn) els.startBtn.disabled = false;
     if (els.startBtnText) els.startBtnText.textContent = "Scan Again";
@@ -1138,6 +1213,12 @@
       }
 
       const srcName = String(entry.source || "");
+      const cmdStr = String(entry.command || "");
+      const locStr = String(entry.location || "");
+      const isAds =
+        srcName === "FileHeuristic" &&
+        cmdStr.length > locStr.length + 1 &&
+        cmdStr.toLowerCase().startsWith(locStr.toLowerCase() + ":");
       const supportsSafeMove =
         srcName === "StartupFolder" ||
         srcName === "FileHeuristic" ||
@@ -1147,6 +1228,7 @@
         id: entry.id || ("threat-" + Math.random().toString(36).substring(2)),
         name: entry.name || "Unknown Threat",
         source: srcName,
+        isAds: isAds,
         path: entry.command || entry.location || "",
         reason: ev,
         cradle: cradle,
@@ -1250,10 +1332,11 @@
     if (!els.threatsList) return;
     els.threatsList.replaceChildren();
 
-    for (const t of currentThreats) {
+    for (const [idx, t] of currentThreats.entries()) {
       const row = document.createElement("div");
       row.className = "vr-threat-row";
       row.dataset.id = t.id;
+      row.style.setProperty("--stagger-idx", String(Math.min(idx, 12)));
 
       const isCrit = (t.risk || "").toLowerCase().includes("high") || t.score >= 90;
       const pillClass = isCrit ? "vr-pill-critical" : "vr-pill-suspicious";
@@ -1301,6 +1384,7 @@
             <span class="vr-pill ${pillClass}">${pillLabel}</span>
             <span class="vr-threat-name">${escapeHtml(t.name)}</span>
             ${t.source ? `<span class="vr-threat-source">${escapeHtml(t.source)}</span>` : ""}
+            ${t.isAds ? `<span class="vr-badge-ads" title="Isolates hidden stream only; host file stays intact">NTFS ADS STREAM · Host preserved</span>` : ""}
             ${t.pid ? `<span class="vr-threat-pid">PID ${t.pid}</span>` : ""}
           </div>
           <div class="vr-detection-badges">
@@ -1334,6 +1418,7 @@
           quarBtn.disabled = true;
           quarBtn.textContent = "Quarantining…";
           row.classList.add("row-swatting");
+          triggerCatSwat(currentThreats.length <= 1 ? "clean" : "threat-found");
           try {
             await invoke("quarantine_entry", {
               id: t.id,
@@ -1346,6 +1431,7 @@
               currentThreats = currentThreats.filter((item) => item.id !== t.id);
               updateThreatCount(currentThreats.length);
               await refreshQuarantineCount();
+              bumpVaultCounter();
               if (quarantineVaultOpen) await renderQuarantineVault();
               if (els.threatsBadge) {
                 els.threatsBadge.textContent = `${currentThreats.length} Threat${currentThreats.length === 1 ? "" : "s"}`;

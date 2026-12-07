@@ -49,7 +49,8 @@
           </svg>
           <div class="wordmark">C.U.R.E<span>· sample data</span></div>
         </div>
-        <nav aria-label="Sections" class="nav">
+        <nav aria-label="Sections" class="nav" id="sidebar-nav">
+          <span class="nav-active-pill" id="nav-active-pill" aria-hidden="true"></span>
           <button
             aria-current="true"
             class="nav-item"
@@ -208,6 +209,8 @@
                             <circle cx="190" cy="90" r="76" stroke="rgba(168, 85, 247, 0.22)" stroke-width="1.2" stroke-dasharray="3 6" />
                             <circle class="oculus-gyro-outer" cx="190" cy="90" r="66" stroke="rgba(56, 189, 248, 0.3)" stroke-width="1.4" stroke-dasharray="6 10" />
                             <circle class="oculus-gyro-mid" cx="190" cy="90" r="54" stroke="rgba(192, 132, 252, 0.35)" stroke-width="1.2" stroke-dasharray="4 6" />
+                            <circle class="ar-sonar-wave wave-1" cx="190" cy="90" r="64" stroke="rgba(56, 189, 248, 0.45)" stroke-width="1.4" fill="none" />
+                            <circle class="ar-sonar-wave wave-2" cx="190" cy="90" r="64" stroke="rgba(168, 85, 247, 0.4)" stroke-width="1.2" fill="none" />
                             
                             <!-- Outer Compass Reticle Ticks -->
                             <line x1="190" y1="12" x2="190" y2="18" stroke="rgba(168, 85, 247, 0.6)" stroke-width="1.5" />
@@ -220,6 +223,12 @@
                             <path class="oculus-bracket b-tr" d="M238,50 L246,50 L246,58" stroke="rgba(56, 189, 248, 0.5)" stroke-width="1.8" fill="none" />
                             <path class="oculus-bracket b-bl" d="M142,130 L134,130 L134,122" stroke="rgba(56, 189, 248, 0.5)" stroke-width="1.8" fill="none" />
                             <path class="oculus-bracket b-br" d="M238,130 L246,130 L246,122" stroke="rgba(56, 189, 248, 0.5)" stroke-width="1.8" fill="none" />
+
+                            <!-- Tactical Outer Sonar Sweep Beam + Live Agent Target Blips -->
+                            <g class="ar-sonar-sweep">
+                              <path class="ar-sonar-wedge" d="M190,90 L256,64 A70,70 0 0,1 256,116 Z" fill="url(#scanBeamGrad)" />
+                            </g>
+                            <g class="ar-sonar-blips" id="ar-sonar-blips"></g>
                           </g>
 
                           <!-- Mechanical Armor Sphere Housing -->
@@ -454,7 +463,9 @@
                         <div class="cortex-tag"><span class="cortex-pulse-pip"></span><span>KERNEL NT SYSCALL ENGINE</span></div>
                         <div class="cortex-telemetry-rate"><span class="rate-val">DIRECT NTDLL</span> · <span class="tensors-val">EPROCESS AUDIT</span></div>
                       </div>
-                      <div class="neural-orb-matrix">
+                      <div class="vr-stage-visual-row">
+                        <div class="vr-cat-sentinel-slot" id="vr-cat-companion" aria-hidden="true"></div>
+                        <div class="neural-orb-matrix">
                         <svg class="neural-svg" viewBox="0 0 440 185" fill="none" xmlns="http://www.w3.org/2000/svg">
                           <defs>
                             <filter id="neuralGlow" x="-30%" y="-30%" width="160%" height="160%">
@@ -699,6 +710,7 @@
                             </g>
                           </g>
                         </svg>
+                      </div>
                       </div>
                       <div class="cortex-footer">
                         <div class="neural-status-badge" id="neural-status-badge">
@@ -1536,9 +1548,9 @@
                               <line x1="58" y1="67" x2="58" y2="113" stroke="rgba(56, 189, 248, 0.22)" stroke-width="0.8" />
                             </g>
 
-                            <!-- Ultrasonic Concentric Sector Pulse Rings -->
-                            <circle class="sm-scan-pulse-wave sm-wave-1" cx="58" cy="90" r="8" fill="none" stroke="#38bdf8" stroke-width="1.6" />
-                            <circle class="sm-scan-pulse-wave sm-wave-2" cx="58" cy="90" r="8" fill="none" stroke="#38bdf8" stroke-width="1.2" />
+                            <!-- Ultrasonic Concentric Sector Pulse Rings (GPU scale) -->
+                            <circle class="sm-scan-pulse-wave sm-wave-1" cx="58" cy="90" r="24" fill="none" stroke="#38bdf8" stroke-width="1.8" />
+                            <circle class="sm-scan-pulse-wave sm-wave-2" cx="58" cy="90" r="24" fill="none" stroke="#38bdf8" stroke-width="1.4" />
 
                             <circle class="sm-platter-core" cx="58" cy="90" r="8" fill="#0f172a" stroke="rgba(56, 189, 248, 0.5)" stroke-width="1" />
                             <circle class="sm-platter-spindle" cx="58" cy="90" r="3" fill="#38bdf8" />
@@ -1561,8 +1573,9 @@
                             <!-- Soft Ambient Backlight Aura -->
                             <circle class="sm-eye-aura" cx="190" cy="90" r="36" fill="url(#smEyeAuraGrad)" />
 
-                            <!-- Outer Gimbal Gyro Ring -->
+                            <!-- Outer Gimbal Gyro Ring & SHA-256 Lock-In Pulse Ring -->
                             <circle class="sm-eye-gimbal" cx="190" cy="90" r="32" stroke="rgba(192, 132, 252, 0.35)" stroke-width="1.2" stroke-dasharray="3 5" />
+                            <circle class="sm-sha-lock-ring" cx="190" cy="90" r="34" stroke="#10b981" stroke-width="2" fill="none" opacity="0" />
 
                             <!-- Target Acquisition Corner Brackets -->
                             <path class="sm-bracket b-tl" d="M168,70 L163,70 L163,75" stroke="rgba(192, 132, 252, 0.6)" stroke-width="1.4" fill="none" />

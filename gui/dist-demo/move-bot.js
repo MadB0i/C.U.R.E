@@ -72,6 +72,7 @@
 
   function openOverlay() {
     if (els.overlay) {
+      els.overlay.classList.remove("is-closing");
       els.overlay.classList.remove("hidden");
       setOculusState("idle", "SENTINEL OCULUS · SUPERVISING CONDUIT");
       const go = document.getElementById("mb-confirm-go");
@@ -87,7 +88,15 @@
       } catch (_) {}
       progressUnlisten = null;
     }
-    if (els.overlay) els.overlay.classList.add("hidden");
+    if (els.overlay && !els.overlay.classList.contains("hidden")) {
+      els.overlay.classList.add("is-closing");
+      setTimeout(() => {
+        if (els.overlay) {
+          els.overlay.classList.remove("is-closing");
+          els.overlay.classList.add("hidden");
+        }
+      }, 170);
+    }
     if (opener) {
       opener.focus();
       opener = null;
@@ -126,8 +135,18 @@
 
   function setOculusState(state, badgeText) {
     const oculusStage = document.getElementById("mb-oculus-stage");
+    const sensorStage = document.getElementById("sm-sensor-stage");
     const oculusText = document.getElementById("mb-oculus-text");
     const conduitVisual = document.getElementById("mb-transfer-visual");
+    if (sensorStage) {
+      sensorStage.classList.remove("is-verifying", "is-cleaning", "is-done");
+      if (state === "verifying") sensorStage.classList.add("is-transferring", "is-verifying");
+      else if (state === "cleaning") sensorStage.classList.add("is-transferring", "is-cleaning");
+      else if (state === "done") {
+        sensorStage.classList.remove("is-transferring");
+        sensorStage.classList.add("is-complete", "is-done");
+      }
+    }
     if (!oculusStage) return;
     oculusStage.classList.remove("is-idle", "is-transferring", "is-verifying", "is-cleaning", "is-done");
     if (conduitVisual) conduitVisual.classList.remove("is-transferring", "is-verifying", "is-cleaning", "is-done");

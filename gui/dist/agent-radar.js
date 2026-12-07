@@ -52,6 +52,57 @@
   }
 
   let cleanResetTimer = null;
+  function renderSonarBlips(groups) {
+    const host = $("ar-sonar-blips");
+    if (!host) return;
+    while (host.firstChild) host.removeChild(host.firstChild);
+    if (!Array.isArray(groups) || groups.length === 0) return;
+
+    const ns = "http://www.w3.org/2000/svg";
+    const cx = 190;
+    const cy = 90;
+    const list = groups.slice(0, 6);
+    list.forEach((g, idx) => {
+      const angle = (-Math.PI / 3) + (idx * (2 * Math.PI)) / Math.max(list.length, 3);
+      const radius = 58 + (idx % 2) * 10;
+      const bx = Math.round(cx + Math.cos(angle) * radius);
+      const by = Math.round(cy + Math.sin(angle) * radius);
+
+      const tone =
+        g.trust === "suspicious"
+          ? "#f43f5e"
+          : g.trust === "verified"
+          ? "#38bdf8"
+          : "#f59e0b";
+
+      const grp = document.createElementNS(ns, "g");
+      grp.setAttribute("class", "ar-blip-node");
+      grp.style.setProperty("--blip-delay", (idx * 160) + "ms");
+
+      const ring = document.createElementNS(ns, "circle");
+      ring.setAttribute("class", "ar-blip-ping");
+      ring.setAttribute("cx", String(bx));
+      ring.setAttribute("cy", String(by));
+      ring.setAttribute("r", "7");
+      ring.setAttribute("stroke", tone);
+      ring.setAttribute("stroke-width", "1.2");
+      ring.setAttribute("fill", "none");
+
+      const core = document.createElementNS(ns, "circle");
+      core.setAttribute("class", "ar-blip-core");
+      core.setAttribute("cx", String(bx));
+      core.setAttribute("cy", String(by));
+      core.setAttribute("r", "3.2");
+      core.setAttribute("fill", tone);
+
+      const title = document.createElementNS(ns, "title");
+      title.textContent = `${g.name}: ${g.pids.length} proc(s), ${g.totalRamMb} MB`;
+
+      grp.append(ring, core, title);
+      host.appendChild(grp);
+    });
+  }
+
   function setOculusState(state, customLabel, customSub) {
     if (cleanResetTimer) {
       clearTimeout(cleanResetTimer);
@@ -216,6 +267,11 @@
       if (g.trust === "verified") trustBadgeClass = "ar-trust-verified";
       if (g.trust === "suspicious") trustBadgeClass = "ar-trust-suspicious";
 
+      const maxRam = Math.max(1, ...groups.map((itemGroup) => itemGroup.totalRamMb || 0));
+      const ramScale = Math.max(0.06, Math.min(1, (g.totalRamMb || 0) / maxRam));
+
+      item.style.setProperty("--stagger-idx", String(Math.min(groups.indexOf(g), 10)));
+
       item.innerHTML = `
         <div class="ar-item-left">
           <div class="ar-item-nameline">
@@ -226,9 +282,14 @@
           <div class="ar-item-specs">
             <span class="ar-spec-pill">Primary PID: <strong>${g.primaryPid}</strong></span>
             <span class="ar-spec-pill">${g.pids.length} process${g.pids.length === 1 ? "" : "es"}</span>
-            <span class="ar-spec-pill">${g.totalRamMb} MB RAM</span>
+            <span class="ar-spec-pill ar-ram-pill">${g.totalRamMb} MB RAM</span>
+            <button class="ar-pids-toggle-btn" type="button" aria-expanded="false">PIDs (${g.pids.length}) ▾</button>
+          </div>
+          <div class="ar-ram-bar-track" aria-hidden="true">
+            <div class="ar-ram-bar-fill" style="--ram-scale: ${ramScale.toFixed(3)};"></div>
           </div>
           <div class="ar-item-path"></div>
+          <div class="ar-pids-drawer hidden"></div>
         </div>
         <div class="ar-item-actions">
           <button class="ar-btn-reveal" type="button" title="Reveal executable in Windows Explorer">
@@ -246,6 +307,42 @@
           </button>
         </div>
       `;
+
+      const drawer = item.querySelector(".ar-pids-drawer");
+      const toggleBtn = item.querySelector(".ar-pids-toggle-btn");
+      if (drawer && Array.isArray(g.processes)) {
+        g.processes.forEach((proc) => {
+          const row = document.createElement("div");
+          row.className = "ar-pid-subrow";
+          const mb = Math.round((proc.memory_usage_bytes || 0) / (1024 * 1024));
+          const pidLabel = document.createElement("span");
+          pidLabel.className = "ar-pid-num";
+          pidLabel.textContent = `PID ${proc.pid}`;
+          const nmLabel = document.createElement("span");
+          nmLabel.className = "ar-pid-name";
+          nmLabel.textContent = proc.name || g.name;
+          const memLabel = document.createElement("span");
+          memLabel.className = "ar-pid-mem";
+          memLabel.textContent = `${mb} MB`;
+          const idLabel = document.createElement("span");
+          idLabel.className = "ar-pid-id";
+          idLabel.textContent = proc.identity || "Unknown";
+          row.append(pidLabel, nmLabel, memLabel, idLabel);
+          drawer.appendChild(row);
+        });
+      }
+      if (toggleBtn && drawer) {
+        toggleBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const willOpen = drawer.classList.contains("hidden");
+          drawer.classList.toggle("hidden", !willOpen);
+          drawer.classList.toggle("is-open", willOpen);
+          toggleBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+          toggleBtn.textContent = willOpen
+            ? `PIDs (${g.pids.length}) ▴`
+            : `PIDs (${g.pids.length}) ▾`;
+        });
+      }
 
       // Set path safely via textContent to preserve <user> and prevent HTML tag parsing
       const pathEl = item.querySelector(".ar-item-path");
@@ -347,8 +444,17 @@
       els.scanBtnText.textContent = "Scanning Memory...";
     }
 
+    renderSonarBlips([]);
     setOculusState("scanning");
     setProgress(25, "Enumerating process memory & handles...");
+    if (els.agentsCard && els.groupedList) {
+      if (els.idleCard) els.idleCard.classList.add("hidden");
+      if (els.cleanCard) els.cleanCard.classList.add("hidden");
+      els.agentsCard.classList.remove("hidden");
+      els.groupedList.innerHTML =
+        '<div class="cure-shimmer-card"><div class="cure-shimmer-bar"></div></div>' +
+        '<div class="cure-shimmer-card"><div class="cure-shimmer-bar"></div></div>';
+    }
 
     try {
       const data = await fetchRadarData();
@@ -363,6 +469,7 @@
 
       if (groups.length === 0) {
         // Zero active agents
+        renderSonarBlips([]);
         if (els.cleanCard) els.cleanCard.classList.remove("hidden");
         if (els.agentsCard) els.agentsCard.classList.add("hidden");
         setOculusState("clean", "AI RADAR: ZERO AGENTS (CLEAN)", "ALL SYSTEMS SECURED");
@@ -372,6 +479,7 @@
         if (els.cleanCard) els.cleanCard.classList.add("hidden");
         if (els.agentsCard) els.agentsCard.classList.remove("hidden");
         renderGroupedCards(groups);
+        renderSonarBlips(groups);
 
         const unverified = groups.filter((g) => g.trust !== "verified").length;
         const totalProcs = groups.reduce((acc, g) => acc + g.pids.length, 0);

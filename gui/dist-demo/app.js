@@ -1443,6 +1443,26 @@
     "cleanup-view": "Storage & Move",
   };
 
+  function syncNavIndicator() {
+    const nav = document.getElementById("sidebar-nav") || document.querySelector(".sidebar .nav");
+    const pill = document.getElementById("nav-active-pill");
+    if (!nav || !pill) return;
+    const active = nav.querySelector('.nav-item[aria-current="true"]');
+    if (!active) {
+      pill.style.opacity = "0";
+      return;
+    }
+    const navRect = nav.getBoundingClientRect();
+    const itemRect = active.getBoundingClientRect();
+    const y = Math.round(itemRect.top - navRect.top);
+    const h = Math.round(itemRect.height);
+    if (h > 0) {
+      pill.style.height = `${h}px`;
+      pill.style.opacity = "1";
+      pill.style.transform = `translate3d(0, ${y}px, 0)`;
+    }
+  }
+
   function setNav(viewId) {
     const items = document.querySelectorAll(".nav-item");
     items.forEach((item) => {
@@ -1462,18 +1482,32 @@
       );
     const title = document.getElementById("view-title");
     if (title) title.textContent = VIEW_TITLES[viewId] || "C.U.R.E";
+    requestAnimationFrame(syncNavIndicator);
   }
 
   function showViewInstant(el) {
     viewToken++;
     const views = document.querySelectorAll(".stage > .view");
     views.forEach((v) => {
-      if (v === el) v.classList.remove("hidden", "exiting", "pre-enter");
-      else v.classList.add("hidden");
+      if (v === el) {
+        const wasHidden = v.classList.contains("hidden");
+        v.classList.remove("hidden", "exiting", "pre-enter");
+        if (!REDUCED && wasHidden) {
+          v.classList.remove("view-enter");
+          void v.offsetWidth;
+          v.classList.add("view-enter");
+        }
+      } else {
+        v.classList.add("hidden");
+        v.classList.remove("view-enter");
+      }
     });
     if (el && el.id) setNav(el.id);
     focusViewHeading(el);
   }
+
+  window.addEventListener("resize", () => requestAnimationFrame(syncNavIndicator));
+  requestAnimationFrame(syncNavIndicator);
 
   // SPA focus management: view changes move focus to the view heading so
   // screen-reader users land on the new content. Visual focus ring stays

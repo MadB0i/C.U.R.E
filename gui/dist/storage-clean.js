@@ -175,7 +175,7 @@
       meter.className = "sm-drive-meter";
       const fill = document.createElement("div");
       fill.className = "sm-drive-fill" + (pct > 88 ? " is-high" : "");
-      fill.style.width = pct.toFixed(1) + "%";
+      fill.style.setProperty("--drive-scale", (pct / 100).toFixed(4));
       meter.appendChild(fill);
 
       const space = document.createElement("div");
@@ -244,8 +244,15 @@
     const sensorStage = document.getElementById("sm-sensor-stage");
     const conduitStatus = document.getElementById("sm-conduit-status");
     if (sensorStage) {
-      sensorStage.classList.remove("is-complete", "is-transferring");
+      sensorStage.classList.remove("is-complete", "is-transferring", "is-verifying", "is-done");
       sensorStage.classList.add("is-scanning");
+    }
+    if (els.consumersIdle) els.consumersIdle.classList.add("hidden");
+    if (els.consumersList) {
+      els.consumersList.classList.remove("hidden");
+      els.consumersList.innerHTML =
+        '<div class="cure-shimmer-card"><div class="cure-shimmer-bar"></div></div>' +
+        '<div class="cure-shimmer-card"><div class="cure-shimmer-bar short"></div></div>';
     }
     if (conduitStatus) conduitStatus.textContent = "SCANNING SECTORS · " + state.selectedDrive;
     const activeTitle = document.getElementById("sm-active-drive-title");
@@ -374,7 +381,10 @@
       renderDuplicates(scan);
       await loadLeftovers(scan);
       await loadDrives(); // Refresh drive free space figures
-      if (sensorStage) sensorStage.classList.remove("is-scanning");
+      if (sensorStage) {
+        sensorStage.classList.remove("is-scanning");
+        sensorStage.classList.add("is-complete");
+      }
       if (conduitStatus) conduitStatus.textContent = "SECTORS AUDITED · " + (state.customFolder || state.selectedDrive);
     } catch (err) {
       console.error("Storage scan error:", err);
@@ -476,9 +486,10 @@
       return;
     }
 
-    sets.slice(0, 20).forEach(function (set) {
+    sets.slice(0, 20).forEach(function (set, idx) {
       const card = document.createElement("div");
       card.className = "sm-dupe-set-card";
+      card.style.setProperty("--stagger-idx", String(Math.min(idx, 12)));
 
       const head = document.createElement("div");
       head.className = "sm-dupe-set-head";
@@ -677,9 +688,10 @@
   function renderConsumerRows() {
     const maxBytes = (state.consumers[0] && state.consumers[0].bytes) || 1;
 
-    state.consumers.forEach(function (item) {
+    state.consumers.forEach(function (item, idx) {
       const row = document.createElement("div");
-      row.className = "sm-consumer-item";
+      row.className = "sm-consumer-item is-filter-enter";
+      row.style.setProperty("--stagger-idx", String(Math.min(idx, 14)));
 
       const left = document.createElement("div");
       left.className = "sm-consumer-left";
@@ -719,7 +731,7 @@
       const fill = document.createElement("div");
       fill.className = "sm-consumer-bar-fill";
       const pct = Math.min(100, Math.max(4, (item.bytes / maxBytes) * 100));
-      fill.style.width = pct.toFixed(1) + "%";
+      fill.style.setProperty("--bar-scale", (pct / 100).toFixed(4));
       track.appendChild(fill);
 
       const size = document.createElement("span");

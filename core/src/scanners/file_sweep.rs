@@ -553,8 +553,9 @@ fn inspect_single_file(
                     };
                     if is_pe || script_hit.is_some() || ads_entropy > 7.2 {
                         let mut evidence = vec![Evidence::observed(format!(
-                            "Hidden NTFS Alternate Data Stream :{stream} ({} bytes)",
+                            "Hidden NTFS Alternate Data Stream :{stream} ({} bytes) on host file {} — Quarantine isolates only :{stream} (host file preserved intact)",
                             stream.size_bytes,
+                            path.display(),
                             stream = stream.stream_name
                         ))];
                         if is_pe {

@@ -175,10 +175,15 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
+  animation: op-backdrop-in var(--dur-fast, 150ms) var(--ease-out-expo, ease-out) forwards;
 }
 
 .op-modal-overlay.hidden {
   display: none !important;
+}
+
+.op-modal-overlay.is-closing {
+  animation: op-backdrop-out var(--dur-fast, 150ms) ease-in forwards;
 }
 
 .op-modal-card {
@@ -189,12 +194,38 @@
   max-width: 580px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 24px 64px rgba(0, 0, 0, 0.7);
   overflow: hidden;
-  animation: op-modal-in 0.2s ease-out;
+  animation: op-modal-in var(--dur-med, 260ms) var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) forwards;
+}
+
+.op-modal-overlay.is-closing .op-modal-card {
+  animation: op-modal-out var(--dur-fast, 150ms) ease-in forwards;
+}
+
+@keyframes op-backdrop-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes op-backdrop-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
 }
 
 @keyframes op-modal-in {
-  from { opacity: 0; transform: scale(0.96); }
-  to   { opacity: 1; transform: scale(1); }
+  from { opacity: 0; transform: scale(0.94) translateY(10px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes op-modal-out {
+  from { opacity: 1; transform: scale(1) translateY(0); }
+  to   { opacity: 0; transform: scale(0.95) translateY(8px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .op-modal-overlay,
+  .op-modal-card {
+    animation: none !important;
+  }
 }
 
 .op-modal-head {
