@@ -291,12 +291,62 @@
   box-shadow: 0 0 6px rgba(244, 63, 94, 0.4);
 }
 
+/* Light theme high-contrast modal parity */
+:root[data-theme="light"] .op-modal-overlay,
+:root[data-theme="light"] .mb-overlay {
+  background: rgba(15, 23, 42, 0.45) !important;
+}
+
+:root[data-theme="light"] .op-modal-card {
+  background: #ffffff !important;
+  border: 1px solid #cbd5e1 !important;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22) !important;
+}
+
+:root[data-theme="light"] .op-modal-head {
+  background: #f8fafc !important;
+  border-bottom-color: #e2e8f0 !important;
+}
+
+:root[data-theme="light"] .op-modal-title {
+  color: #0f172a !important;
+}
+
+:root[data-theme="light"] .op-modal-body {
+  color: #334155 !important;
+}
+
+:root[data-theme="light"] .op-modal-foot {
+  background: #f8fafc !important;
+  border-top-color: #e2e8f0 !important;
+}
+
+:root[data-theme="light"] .op-confirmation-input-wrap {
+  background: #fff1f2 !important;
+  border-color: #fda4af !important;
+  color: #881337 !important;
+}
+
+:root[data-theme="light"] .op-confirmation-input {
+  background: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+:root[data-theme="light"] .op-modal-card .ghost-btn,
+:root[data-theme="light"] .op-modal-card .btn-secondary {
+  background: #e2e8f0 !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
 /* Reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
   .operator-pulse-dot {
     box-shadow: none;
   }
+  .op-modal-overlay,
   .op-modal-card {
-    animation: none;
+    animation: none !important;
   }
 }

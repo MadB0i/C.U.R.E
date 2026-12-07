@@ -1170,7 +1170,7 @@
     const panel = document.getElementById("rescue-results");
     if (panel) panel.classList.remove("hidden");
     if (window.CureVirusRescueClean && window.CureVirusRescueClean.onScanDone) {
-      window.CureVirusRescueClean.onScanDone(summary);
+      window.CureVirusRescueClean.onScanDone(summary, errorText);
       return;
     }
     if (!panel) return;

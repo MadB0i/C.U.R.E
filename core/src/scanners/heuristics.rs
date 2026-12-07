@@ -659,12 +659,15 @@ pub fn enumerate_alternate_data_streams(path: &Path) -> Vec<AdsStreamInfo> {
             let lower = raw_name.to_ascii_lowercase();
             if !raw_name.is_empty() && lower != "::$data" && !lower.starts_with(":zone.identifier")
             {
-                let clean = raw_name
-                    .trim_start_matches(':')
-                    .strip_suffix(":$DATA")
-                    .or_else(|| raw_name.trim_start_matches(':').strip_suffix(":$data"))
-                    .unwrap_or(raw_name.trim_start_matches(':'))
-                    .to_string();
+                let trimmed_colon = raw_name.trim_start_matches(':');
+                let stripped = if trimmed_colon.len() > 6
+                    && trimmed_colon[trimmed_colon.len() - 6..].eq_ignore_ascii_case(":$DATA")
+                {
+                    &trimmed_colon[..trimmed_colon.len() - 6]
+                } else {
+                    trimmed_colon
+                };
+                let clean = stripped.to_string();
                 if !clean.is_empty() {
                     streams.push(AdsStreamInfo {
                         stream_name: clean,

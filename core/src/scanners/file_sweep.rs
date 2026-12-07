@@ -255,14 +255,73 @@ fn make_file_finding(
     }
 }
 
+fn inspect_ads_streams(
+    path: &Path,
+    file_name: &str,
+    ads_counter: &AtomicUsize,
+) -> Vec<ScoredEntry> {
+    let streams = heuristics::enumerate_alternate_data_streams(path);
+    if streams.is_empty() {
+        return Vec::new();
+    }
+    ads_counter.fetch_add(streams.len(), Ordering::Relaxed);
+    let mut findings = Vec::new();
+    for stream in streams {
+        let Ok(ads_bytes) = heuristics::read_ads_head_bytes(path, &stream.stream_name, 65_536)
+        else {
+            continue;
+        };
+        let is_pe = ads_bytes.starts_with(b"MZ");
+        let text = String::from_utf8_lossy(&ads_bytes);
+        let script_hit = heuristics::inspect_script_details(&text);
+        let ads_entropy = if ads_bytes.len() >= 1024 {
+            heuristics::compute_entropy(&ads_bytes)
+        } else {
+            0.0
+        };
+        if is_pe || script_hit.is_some() || ads_entropy > 7.2 {
+            let mut evidence = vec![Evidence::observed(format!(
+                "Hidden NTFS Alternate Data Stream :{stream} ({} bytes) on host file {} — Quarantine isolates only :{stream} (host file preserved intact)",
+                stream.size_bytes,
+                path.display(),
+                stream = stream.stream_name
+            ))];
+            if is_pe {
+                evidence.push(Evidence::observed(
+                    "ADS stream contains Windows PE executable header (MZ)",
+                ));
+            }
+            if let Some(details) = script_hit {
+                evidence.push(Evidence::observed(format!(
+                    "Captured cradle: {}",
+                    details.matched_line
+                )));
+                if let Some(dec) = details.decoded_payload {
+                    evidence.push(Evidence::observed(format!("Decoded payload: {dec}")));
+                }
+            }
+            let stream_cmd = format!("{}:{}", path.to_string_lossy(), stream.stream_name);
+            findings.push(make_file_finding(
+                &format!("{}:{}", file_name, stream.stream_name),
+                path,
+                Some(stream_cmd),
+                95,
+                RiskLevel::HighRisk,
+                evidence,
+                "T1564.004",
+            ));
+        }
+    }
+    findings
+}
+
 fn inspect_single_file(
     path: &Path,
     file_name: &str,
     md: &std::fs::Metadata,
-    options: &SweepOptions,
+    _options: &SweepOptions,
     rules: &[CustomRule],
     hidden_counter: &AtomicUsize,
-    ads_counter: &AtomicUsize,
 ) -> (Option<ScoredEntry>, Option<f64>) {
     if risk::is_cure_binary_name(file_name) {
         return (None, None);
@@ -534,64 +593,8 @@ fn inspect_single_file(
         }
     }
 
-    // 7. NTFS Alternate Data Streams (hidden payload attached to normal files)
-    if options.scan_ads {
-        let streams = heuristics::enumerate_alternate_data_streams(path);
-        if !streams.is_empty() {
-            ads_counter.fetch_add(streams.len(), Ordering::Relaxed);
-            for stream in streams {
-                if let Ok(ads_bytes) =
-                    heuristics::read_ads_head_bytes(path, &stream.stream_name, 65_536)
-                {
-                    let is_pe = ads_bytes.starts_with(b"MZ");
-                    let text = String::from_utf8_lossy(&ads_bytes);
-                    let script_hit = heuristics::inspect_script_details(&text);
-                    let ads_entropy = if ads_bytes.len() >= 1024 {
-                        heuristics::compute_entropy(&ads_bytes)
-                    } else {
-                        0.0
-                    };
-                    if is_pe || script_hit.is_some() || ads_entropy > 7.2 {
-                        let mut evidence = vec![Evidence::observed(format!(
-                            "Hidden NTFS Alternate Data Stream :{stream} ({} bytes) on host file {} — Quarantine isolates only :{stream} (host file preserved intact)",
-                            stream.size_bytes,
-                            path.display(),
-                            stream = stream.stream_name
-                        ))];
-                        if is_pe {
-                            evidence.push(Evidence::observed(
-                                "ADS stream contains Windows PE executable header (MZ)",
-                            ));
-                        }
-                        if let Some(details) = script_hit {
-                            evidence.push(Evidence::observed(format!(
-                                "Captured cradle: {}",
-                                details.matched_line
-                            )));
-                            if let Some(dec) = details.decoded_payload {
-                                evidence
-                                    .push(Evidence::observed(format!("Decoded payload: {dec}")));
-                            }
-                        }
-                        let stream_cmd =
-                            format!("{}:{}", path.to_string_lossy(), stream.stream_name);
-                        return (
-                            Some(make_file_finding(
-                                &format!("{}:{}", file_name, stream.stream_name),
-                                path,
-                                Some(stream_cmd),
-                                95,
-                                RiskLevel::HighRisk,
-                                evidence,
-                                "T1564.004",
-                            )),
-                            peak_entropy,
-                        );
-                    }
-                }
-            }
-        }
-    }
+    // 7. NTFS Alternate Data Streams are collected via `inspect_ads_streams` in
+    // `run_sweep` so multiple malicious streams on the same host file are all surfaced.
 
     // 8. Custom rule match on path
     let path_str = path.to_string_lossy();
@@ -754,10 +757,15 @@ where
                             options,
                             &rules,
                             &hidden_files_seen,
-                            &ads_streams_seen,
                         );
                         if let Some(f) = finding {
                             local_findings.push(f);
+                        } else if options.scan_ads {
+                            local_findings.extend(inspect_ads_streams(
+                                &path,
+                                &file_name,
+                                &ads_streams_seen,
+                            ));
                         }
 
                         let should_emit = entropy.is_some_and(|e| e > 7.2)
@@ -929,6 +937,11 @@ mod tests {
             b"powershell -w hidden -EncodedCommand SGVsbG8=",
         )
         .is_ok();
+        let ads2_ok = std::fs::write(
+            format!("{}:second.ps1", carrier.to_string_lossy()),
+            b"powershell -w hidden -EncodedCommand V29ybGQ=",
+        )
+        .is_ok();
 
         let opts = SweepOptions {
             mode: SweepMode::Custom,
@@ -955,10 +968,20 @@ mod tests {
                     .findings
                     .iter()
                     .any(|f| f.entry.command.contains(":dropper.ps1")),
-                "expected ADS finding: {:?}",
+                "expected first ADS finding: {:?}",
                 report.findings
             );
             assert!(report.ads_streams_seen >= 1);
+        }
+        if ads2_ok {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.entry.command.contains(":second.ps1")),
+                "expected second ADS finding on same host file: {:?}",
+                report.findings
+            );
         }
     }
 

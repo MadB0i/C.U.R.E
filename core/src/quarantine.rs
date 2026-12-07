@@ -198,8 +198,16 @@ pub struct ReconcileReport {
 /// [`quarantine_entry`]/[`undo_scoped`] call ("on startup" of any mutating
 /// flow). Best-effort: callers ignore the error and let the subsequent
 /// operation surface the underlying problem.
+fn strip_ads_data_suffix(s: &str) -> &str {
+    if s.len() > 6 && s[s.len() - 6..].eq_ignore_ascii_case(":$DATA") {
+        &s[..s.len() - 6]
+    } else {
+        s
+    }
+}
+
 fn parse_ads_path_str(path_str: &str) -> Option<(String, String)> {
-    let trimmed = path_str.trim();
+    let trimmed = strip_ads_data_suffix(path_str.trim());
     let colon_idx = trimmed.rfind(':')?;
     if colon_idx < 2 {
         return None;
@@ -221,6 +229,29 @@ fn parse_ads_path_str(path_str: &str) -> Option<(String, String)> {
 }
 
 fn extract_ads_target(entry: &PersistenceEntry) -> Option<(PathBuf, String, String)> {
+    let loc_trimmed = entry.location.trim();
+    let cmd_trimmed = entry.command.trim();
+    if !loc_trimmed.is_empty() && cmd_trimmed.len() > loc_trimmed.len() + 1 {
+        let split_at = loc_trimmed.len();
+        if cmd_trimmed.is_char_boundary(split_at)
+            && cmd_trimmed.as_bytes()[split_at] == b':'
+            && normalize_orphan_key(Path::new(&cmd_trimmed[..split_at]))
+                == normalize_orphan_key(Path::new(loc_trimmed))
+        {
+            let raw_stream = strip_ads_data_suffix(cmd_trimmed[split_at + 1..].trim()).trim();
+            if !raw_stream.is_empty()
+                && !raw_stream.contains(['\\', '/'])
+                && !raw_stream.eq_ignore_ascii_case("$DATA")
+            {
+                return Some((
+                    PathBuf::from(loc_trimmed),
+                    raw_stream.to_string(),
+                    format!("{loc_trimmed}:{raw_stream}"),
+                ));
+            }
+        }
+    }
+
     let (host_str, stream_name) = parse_ads_path_str(&entry.command)?;
     if normalize_orphan_key(Path::new(&host_str))
         != normalize_orphan_key(Path::new(&entry.location))
@@ -229,8 +260,8 @@ fn extract_ads_target(entry: &PersistenceEntry) -> Option<(PathBuf, String, Stri
     }
     Some((
         PathBuf::from(&host_str),
-        stream_name,
-        format!("{host_str}:{}", entry.command.rsplit_once(':')?.1.trim()),
+        stream_name.clone(),
+        format!("{host_str}:{stream_name}"),
     ))
 }
 
@@ -588,6 +619,18 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
         return Ok(committed);
     }
 
+    if entry.source == crate::model::PersistenceSource::FileHeuristic
+        && (entry.name.contains(':') || parse_ads_path_str(&entry.command).is_some())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to quarantine host file for unresolved NTFS ADS entry ({})",
+                entry.command
+            ),
+        ));
+    }
+
     let original = PathBuf::from(&entry.location);
     if is_protected_system_file(&original) {
         return Err(io::Error::new(
@@ -774,8 +817,20 @@ fn normalize_rooted(path: &Path) -> String {
 }
 
 fn under_any_root(path: &Path, roots: &[PathBuf]) -> bool {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
     let target = normalize_rooted(path);
     roots.iter().any(|root| {
+        if root
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
         let base = normalize_rooted(root).trim_end_matches('/').to_string() + "/";
         target.starts_with(&base)
     })
@@ -1614,6 +1669,98 @@ mod tests {
             parse_ads_path_str(r"C:\Temp\doc.txt:hidden_dropper"),
             Some((r"C:\Temp\doc.txt".to_string(), "hidden_dropper".to_string()))
         );
+        assert_eq!(
+            parse_ads_path_str(r"C:\Temp\doc.txt:hidden_dropper:$DATA"),
+            Some((r"C:\Temp\doc.txt".to_string(), "hidden_dropper".to_string()))
+        );
+        assert_eq!(
+            parse_ads_path_str(r"C:\Temp\doc.txt:hidden_dropper:$data"),
+            Some((r"C:\Temp\doc.txt".to_string(), "hidden_dropper".to_string()))
+        );
+    }
+
+    #[test]
+    fn extract_ads_target_handles_data_suffix_and_refuses_host_fallback() {
+        let user_land = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let host = user_land.path().join("notes.txt");
+        fs::write(&host, b"keep-host").unwrap();
+
+        let ads_with_suffix = PersistenceEntry {
+            id: "ads-suffix-1".to_string(),
+            name: "notes.txt:hidden.ps1".to_string(),
+            location: host.to_string_lossy().into_owned(),
+            command: format!("{}:hidden.ps1:$DATA", host.to_string_lossy()),
+            source: PersistenceSource::FileHeuristic,
+            arguments: None,
+        };
+        let extracted = extract_ads_target(&ads_with_suffix).expect("must strip :$DATA");
+        assert_eq!(extracted.0, host);
+        assert_eq!(extracted.1, "hidden.ps1");
+
+        let mismatched = PersistenceEntry {
+            id: "ads-mismatch".to_string(),
+            name: "notes.txt:evil.ps1".to_string(),
+            location: host.to_string_lossy().into_owned(),
+            command: format!(
+                "{}:evil.ps1",
+                user_land.path().join("other.txt").to_string_lossy()
+            ),
+            source: PersistenceSource::FileHeuristic,
+            arguments: None,
+        };
+        let err = quarantine_entry(data.path(), &mismatched).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            host.is_file(),
+            "host file must never be quarantined on unresolved ADS"
+        );
+    }
+
+    #[test]
+    fn undo_scoped_rejects_parent_dir_traversal() {
+        let data = tempdir().unwrap();
+        let allowed_root = tempdir().unwrap();
+        let traversal = allowed_root
+            .path()
+            .join("..")
+            .join("..")
+            .join("Windows")
+            .join("System32")
+            .join("evil.dll");
+        assert!(!under_any_root(
+            &traversal,
+            &[allowed_root.path().to_path_buf()]
+        ));
+
+        let fake_q = quarantine_dir(data.path()).join("trav_evil.dll");
+        fs::create_dir_all(fake_q.parent().unwrap()).unwrap();
+        fs::write(&fake_q, b"payload").unwrap();
+        let mut records = Records::new();
+        records.insert(
+            "trav-1".to_string(),
+            QuarantineRecord {
+                id: "trav-1".to_string(),
+                name: "evil.dll".to_string(),
+                source: "startup-folder".to_string(),
+                original_path: traversal,
+                quarantine_path: fake_q,
+                archived_at: chrono::Utc::now(),
+                state: RecordState::Committed,
+                file_size: None,
+                sha256_hex: None,
+                security: None,
+                security_notes: Vec::new(),
+            },
+        );
+        save_records(data.path(), &records).unwrap();
+        let err = undo_scoped(
+            data.path(),
+            "trav-1",
+            Some(&[allowed_root.path().to_path_buf()]),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[cfg(windows)]

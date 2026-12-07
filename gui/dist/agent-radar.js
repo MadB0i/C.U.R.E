@@ -21,6 +21,15 @@
     return document.getElementById(id);
   }
 
+  function escHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function sanitizeDisplayPath(p) {
     if (!p) return "path unavailable";
     return String(p)
@@ -275,9 +284,9 @@
       item.innerHTML = `
         <div class="ar-item-left">
           <div class="ar-item-nameline">
-            <span class="ar-agent-name">${g.name}</span>
-            <span class="ar-badge-type ${typeBadgeClass}">${typeBadgeText}</span>
-            <span class="ar-badge-trust ${trustBadgeClass}">${g.trustLabel}</span>
+            <span class="ar-agent-name">${escHtml(g.name)}</span>
+            <span class="ar-badge-type ${typeBadgeClass}">${escHtml(typeBadgeText)}</span>
+            <span class="ar-badge-trust ${trustBadgeClass}">${escHtml(g.trustLabel)}</span>
           </div>
           <div class="ar-item-specs">
             <span class="ar-spec-pill">Primary PID: <strong>${g.primaryPid}</strong></span>
@@ -492,6 +501,14 @@
         setProgress(100, `Scan complete — ${groups.length} agent(s) detected across ${totalProcs} processes`);
       }
     } catch (err) {
+      renderSonarBlips([]);
+      if (els.groupedList) {
+        els.groupedList.textContent = "";
+        const errBox = document.createElement("div");
+        errBox.className = "ar-scan-error-box";
+        errBox.textContent = "Agent scan failed: " + String(err);
+        els.groupedList.appendChild(errBox);
+      }
       setProgress(100, "Scan failed: " + err);
       setOculusState("idle");
     } finally {

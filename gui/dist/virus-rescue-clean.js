@@ -26,6 +26,8 @@
   let peakEntropyVal = 0.0;
   let stageChoreographyTimers = [];
   let pendingScanSummary = null;
+  let pendingScanDone = false;
+  let pendingScanError = "";
   let choreographyFinished = false;
   let lastSummary = null;
   let purgeTargetId = null;
@@ -42,6 +44,8 @@
     stageChoreographyTimers.forEach((t) => clearTimeout(t));
     stageChoreographyTimers = [];
     pendingScanSummary = null;
+    pendingScanDone = false;
+    pendingScanError = "";
     choreographyFinished = false;
   }
 
@@ -241,6 +245,10 @@
 
   function showModalAnimated(modalEl, focusEl) {
     if (!modalEl) return;
+    if (modalEl._closeTimer) {
+      clearTimeout(modalEl._closeTimer);
+      modalEl._closeTimer = null;
+    }
     modalEl.classList.remove("is-closing");
     modalEl.classList.remove("hidden");
     if (focusEl) focusEl.focus();
@@ -248,8 +256,12 @@
 
   function closeModalAnimated(modalEl) {
     if (!modalEl || modalEl.classList.contains("hidden")) return;
+    if (modalEl._closeTimer) {
+      clearTimeout(modalEl._closeTimer);
+    }
     modalEl.classList.add("is-closing");
-    setTimeout(() => {
+    modalEl._closeTimer = setTimeout(() => {
+      modalEl._closeTimer = null;
       modalEl.classList.remove("is-closing");
       modalEl.classList.add("hidden");
     }, 170);
@@ -841,7 +853,7 @@
     if (els.qOpenBtn) {
       els.qOpenBtn.addEventListener("click", async () => {
         try {
-          await invoke("open_quarantine_dir");
+          await invoke("open_quarantine_folder");
         } catch (err) {
           if (els.phaseTicker) els.phaseTicker.textContent = "Could not open quarantine folder: " + err;
         }
@@ -1041,10 +1053,13 @@
       setTimeout(() => {
         setStageState(4, "verified");
         choreographyFinished = true;
-        if (pendingScanSummary) {
+        if (pendingScanDone) {
           const s = pendingScanSummary;
+          const e = pendingScanError;
           pendingScanSummary = null;
-          finalizeScan(s);
+          pendingScanDone = false;
+          pendingScanError = "";
+          finalizeScan(s, e);
         }
       }, 1850)
     );
@@ -1099,15 +1114,17 @@
     }
   }
 
-  function onScanDone(summary) {
+  function onScanDone(summary, errorText) {
     if (!choreographyFinished) {
-      pendingScanSummary = summary;
+      pendingScanSummary = summary || null;
+      pendingScanError = errorText || "";
+      pendingScanDone = true;
       return;
     }
-    finalizeScan(summary);
+    finalizeScan(summary, errorText);
   }
 
-  function finalizeScan(summary) {
+  function finalizeScan(summary, errorText) {
     isScanning = false;
     lastSummary = summary || null;
     clearInterval(elapsedTimer);
@@ -1122,6 +1139,32 @@
       els.cancelScanBtn.disabled = false;
     }
     if (els.progressBar) els.progressBar.style.width = "100%";
+
+    if (!summary) {
+      setStageState(1, "idle");
+      setStageState(2, "idle");
+      setStageState(3, "idle");
+      setStageState(4, "idle");
+      const duration = ((performance.now() - scanStartTime) / 1000).toFixed(1);
+      if (els.elapsedVal) els.elapsedVal.textContent = duration + "s";
+      if (els.inspectedVal) els.inspectedVal.textContent = "0";
+      currentThreats = [];
+      updateThreatCount(0);
+      if (els.threatsContainer) els.threatsContainer.classList.add("hidden");
+      if (els.idleCard) els.idleCard.classList.add("hidden");
+      if (els.cleanCard) els.cleanCard.classList.remove("hidden");
+      if (els.cleanTitle) els.cleanTitle.textContent = "Scan Incomplete — Collection Failed";
+      if (els.cleanSub) {
+        els.cleanSub.textContent = errorText
+          ? "Scan error: " + errorText
+          : "This run did not produce a verified result and is NOT reported as clean.";
+      }
+      if (els.phaseTicker) els.phaseTicker.textContent = "Scan failed — coverage is INCOMPLETE.";
+      updateTelemetryStream("[SCAN FAILED]", errorText || "Collection failed before completing inspection");
+      setNeuralState("idle");
+      syncCatState("idle", 0);
+      return;
+    }
 
     setStageState(1, "verified");
     setStageState(2, "verified");
@@ -1222,7 +1265,7 @@
       const supportsSafeMove =
         srcName === "StartupFolder" ||
         srcName === "FileHeuristic" ||
-        (!!entry.command && /^[a-zA-Z]:\\/.test(String(entry.command).replace(/^"|"$/g, "")));
+        srcName === "ScheduledTask";
 
       currentThreats.push({
         id: entry.id || ("threat-" + Math.random().toString(36).substring(2)),

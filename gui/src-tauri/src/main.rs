@@ -6121,11 +6121,22 @@ mod overlay_fixture_tests {
             !is_window_alive(*hwnd_raw),
             "fake-overlay process still alive after close_overlay"
         );
-        // 6. Kill notepad (cleanup) and reap both children so the test
-        // leaves no zombies behind.
+        // 6. Kill notepad (cleanup) and wait briefly for fake-overlay to exit cleanly
+        // after WM_CLOSE so no zombies remain behind.
         let _ = notepad_proc.kill();
         let _ = notepad_proc.wait();
-        let _ = overlay_proc.try_wait();
+        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < wait_deadline {
+            match overlay_proc.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        if matches!(overlay_proc.try_wait(), Ok(None)) {
+            let _ = overlay_proc.kill();
+            let _ = overlay_proc.wait();
+        }
     }
     fn is_window_alive(hwnd_raw: isize) -> bool {
         use windows::Win32::Foundation::HWND;

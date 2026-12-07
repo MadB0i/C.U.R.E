@@ -346,8 +346,8 @@ impl BoundedSignatureCache {
         if self.entries.len() < self.max_entries {
             return;
         }
-        let target_keep = (self.max_entries * 3 / 4).max(1);
-        let to_remove = self.entries.len().saturating_sub(target_keep - 1);
+        let keep_before_insert = (self.max_entries * 3 / 4).min(self.max_entries.saturating_sub(1));
+        let to_remove = self.entries.len().saturating_sub(keep_before_insert);
         if to_remove == 0 {
             return;
         }
@@ -416,7 +416,11 @@ impl BoundedSignatureCache {
             Err(_) => return Ok(0),
         };
         let mut loaded = 0usize;
-        for row in list.into_iter().take(self.max_entries) {
+        // Persisted payload is sorted newest-first; iterate in reverse so oldest
+        // receives the lowest stamp and most-recently-used stays hottest in LRU.
+        let ordered: Vec<PersistedSignatureEntry> =
+            list.into_iter().take(self.max_entries).collect();
+        for row in ordered.into_iter().rev() {
             if matches!(row.detail.status, SignatureStatus::Unknown) {
                 continue;
             }
@@ -464,9 +468,15 @@ impl BoundedSignatureCache {
         let saved_len = payload.len();
         let json = serde_json::to_string(&payload)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json.as_bytes())?;
-        std::fs::rename(&tmp, path)?;
+        let tmp = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+        if let Err(err) = std::fs::write(&tmp, json.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
         self.dirty = false;
         Ok(saved_len)
     }
@@ -1412,5 +1422,54 @@ mod tests {
         let mut reloaded = BoundedSignatureCache::new(16);
         let loaded = reloaded.load_from_file(&cache_file).unwrap();
         assert_eq!(loaded, saved);
+
+        // 7. Recency order survives reload (newest item kept over older item on eviction)
+        let lru_dir = tempfile::tempdir().unwrap();
+        let oldest_bin = lru_dir.path().join("oldest.exe");
+        let newest_bin = lru_dir.path().join("newest.exe");
+        let third_bin = lru_dir.path().join("third.exe");
+        std::fs::write(&oldest_bin, b"old-1").unwrap();
+        std::fs::write(&newest_bin, b"new-2").unwrap();
+        std::fs::write(&third_bin, b"new-3").unwrap();
+        let mut c_save = BoundedSignatureCache::new(2);
+        let _ = c_save.get_or_verify_with(
+            &oldest_bin,
+            &std::fs::metadata(&oldest_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| SignatureDetail {
+                status: SignatureStatus::Unsigned,
+                publisher: None,
+            },
+        );
+        let _ = c_save.get_or_verify_with(
+            &newest_bin,
+            &std::fs::metadata(&newest_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| SignatureDetail {
+                status: SignatureStatus::ValidSigned,
+                publisher: Some("Keep Me".to_string()),
+            },
+        );
+        let lru_file = lru_dir.path().join("lru.json");
+        c_save.save_to_file(&lru_file).unwrap();
+
+        let mut c_load = BoundedSignatureCache::new(2);
+        assert_eq!(c_load.load_from_file(&lru_file).unwrap(), 2);
+        let _ = c_load.get_or_verify_with(
+            &third_bin,
+            &std::fs::metadata(&third_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| SignatureDetail {
+                status: SignatureStatus::Unsigned,
+                publisher: None,
+            },
+        );
+        let (_, newest_still_hit) = c_load.get_or_verify_with(
+            &newest_bin,
+            &std::fs::metadata(&newest_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| unreachable!("newest persisted entry must remain hot after reload"),
+        );
+        assert!(newest_still_hit);
     }
 }

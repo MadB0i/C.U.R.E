@@ -93,8 +93,8 @@
   margin-top: auto;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 7px 9px;
   background: rgba(16, 185, 129, 0.08);
   border: 1px solid rgba(16, 185, 129, 0.22);
   border-radius: 8px;
@@ -126,9 +126,9 @@
 }
 
 .sidebar-privacy-badge .privacy-text {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.01em;
   color: #a7f3d0;
   white-space: nowrap;
   overflow: hidden;
@@ -3389,18 +3389,20 @@
 .vr-neural-core.is-threat .cortex-pupil-iris {
   fill: #be123c;
   stroke: #f43f5e;
+  transform-box: fill-box;
+  transform-origin: center;
   filter: drop-shadow(0 0 14px #f43f5e);
   animation: cortexRedIrisPulse 1.8s ease-in-out infinite;
 }
 
 @keyframes cortexRedIrisPulse {
   0%, 100% {
-    filter: drop-shadow(0 0 8px #f43f5e);
-    r: 7.5;
+    opacity: 0.88;
+    transform: scale(1);
   }
   50% {
-    filter: drop-shadow(0 0 20px #ff2a55);
-    r: 8.8;
+    opacity: 1;
+    transform: scale(1.16);
   }
 }
 
@@ -4911,6 +4913,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
@@ -4923,7 +4926,9 @@
   font-weight: 600;
   color: #38bdf8;
   font-family: var(--font-mono, monospace);
-  word-break: break-all;
+  flex-shrink: 0;
+  white-space: nowrap;
+  word-break: normal;
 }
 
 .mb-item-size {
@@ -6616,15 +6621,63 @@
   color: #1e293b !important;
 }
 
+/* GPU-composited rotation & fade keyframes referenced across Radar & Oculus */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes oculusSpinBeam {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+@keyframes gyroSpinFast {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+@keyframes gyroSpinSlow {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+@keyframes gyroSpinReverse {
+  from { transform: rotate(360deg); }
+  to   { transform: rotate(0deg); }
+}
+
+.ar-scan-error-box {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: rgba(244, 63, 94, 0.1);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  color: #fda4af;
+  font-size: 13px;
+}
+
+:root[data-theme="light"] .ar-scan-error-box {
+  background: #fff1f2;
+  border-color: #fda4af;
+  color: #9f1239;
+}
+
 /* Reduced Motion Compliance */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *, *::before, *::after,
+  .stage > .view:not(.hidden),
+  .btn, .btn-primary, .ghost-btn, .quarantine-btn, .nav-item,
+  .ov-beacon.scan, .ov-beacon.is-bad, .ov-beacon.is-warn,
+  .ar-sonar-sweep, .ar-sonar-wave, .ar-blip-ping {
+    animation: none !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
   .neural-packets,
-  .sm-conduit-packets {
-    opacity: 0.35;
+  #neural-packets-group,
+  .sm-conduit-packets,
+  #sm-conduit-packets {
+    display: none !important;
   }
 }

@@ -710,14 +710,29 @@
       (a, r) => a + ((r.cleanup && r.cleanup.actual_bytes_freed) || 0),
       0,
     );
+    const firstTargetPath =
+      (results[0] &&
+        results[0].receipt &&
+        results[0].receipt.items &&
+        results[0].receipt.items[0] &&
+        results[0].receipt.items[0].target_path) ||
+      "";
+    const destDriveMatch = String(firstTargetPath).match(/^([A-Za-z]:)/);
+    const destLabel = destDriveMatch
+      ? "drive " + destDriveMatch[1].toUpperCase()
+      : "drive " + pendingPlan.targetDrive;
+    const srcDriveMatch = String(
+      (results[0] && results[0].candidate && results[0].candidate.source_path) || "",
+    ).match(/^([A-Za-z]:)/);
+    const srcDrive = srcDriveMatch ? srcDriveMatch[1].toUpperCase() : "C:";
     if (els.doneText) {
       els.doneText.textContent =
         "All moved and verified. " +
         formatBytes(totalBytes) +
-        " now lives on drive " +
-        pendingPlan.targetDrive +
+        " now lives on " +
+        destLabel +
         "." +
-        (freed > 0 ? " I also freed " + formatBytes(freed) + " on C:." : "");
+        (freed > 0 ? " I also freed " + formatBytes(freed) + " on " + srcDrive + "." : "");
     }
     if (els.doneDetail) {
       els.doneDetail.textContent = "";

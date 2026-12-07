@@ -986,3 +986,14 @@
   0%, 100% { transform: scale(1); opacity: 0.8; }
   50% { transform: scale(1.3); opacity: 1; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .sr-progress-fill,
+  #sr-exec-progress-fill,
+  .mb-progress-fill,
+  #mb-run-bar-fill,
+  .mb-step.is-active .mb-step-dot {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}

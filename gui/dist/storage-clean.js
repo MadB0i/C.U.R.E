@@ -829,7 +829,7 @@
         </span>
       `;
     }
-    const conduitStatus = document.getElementById("mb-conduit-status");
+    const conduitStatus = document.getElementById("sm-conduit-status");
     if (conduitStatus) {
       conduitStatus.textContent = "PURGING SOURCE SECTORS · FREEING " + item.name;
     }
@@ -999,7 +999,7 @@
     );
     if (!confirmed) return;
 
-    const delBtn = cardEl.querySelector(".sm-leftover-del");
+    const delBtn = cardEl.querySelector(".sm-btn-remove-leftover");
     if (delBtn) {
       delBtn.disabled = true;
       delBtn.innerHTML = `<span>Purging…</span>`;

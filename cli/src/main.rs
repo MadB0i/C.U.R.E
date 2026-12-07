@@ -89,6 +89,11 @@ enum Command {
         no_hidden: bool,
         #[arg(long, help = "skip NTFS Alternate Data Stream (ADS) inspection")]
         no_ads: bool,
+        #[arg(
+            long,
+            help = "include full unredacted paths in json/sarif export (explicit opt-in)"
+        )]
+        full_paths: bool,
     },
     Diff,
     Quarantine {
@@ -100,9 +105,25 @@ enum Command {
         yes: bool,
         #[arg(long, help = "show what would be quarantined without moving anything")]
         dry_run: bool,
+        #[arg(long, help = "also search quick file heuristic sweep roots")]
+        files: bool,
+        #[arg(long, help = "also search deep file heuristic sweep roots")]
+        deep: bool,
+        #[arg(
+            long = "path",
+            value_name = "DIR",
+            help = "custom folder or drive to inspect when resolving file/ADS findings"
+        )]
+        paths: Vec<PathBuf>,
     },
     Undo {
         id: String,
+        #[arg(
+            long = "path",
+            value_name = "DIR",
+            help = "allow restoring quarantined file back into this custom scanned root"
+        )]
+        paths: Vec<PathBuf>,
     },
     /// Write a JSON/SARIF/TXT security report (explicit export; nothing is remediated).
     Report {
@@ -338,6 +359,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
             paths: scan_paths,
             no_hidden,
             no_ads,
+            full_paths,
         } => cmd_scan(
             &paths,
             format.as_deref(),
@@ -348,11 +370,22 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
                 custom_paths: scan_paths,
                 include_hidden_dirs: !*no_hidden,
                 scan_ads: !*no_ads,
+                redact: !*full_paths,
             },
         ),
         Command::Diff => cmd_diff(&paths),
-        Command::Quarantine { id, yes, dry_run } => cmd_quarantine(&paths, id, *yes, *dry_run),
-        Command::Undo { id } => cmd_undo(&paths, id),
+        Command::Quarantine {
+            id,
+            yes,
+            dry_run,
+            files,
+            deep,
+            paths: scan_paths,
+        } => cmd_quarantine(&paths, id, *yes, *dry_run, *files, *deep, scan_paths),
+        Command::Undo {
+            id,
+            paths: extra_paths,
+        } => cmd_undo(&paths, id, extra_paths),
         Command::Report {
             format,
             redact,
@@ -664,6 +697,23 @@ struct CliSweepArgs<'a> {
     custom_paths: &'a [PathBuf],
     include_hidden_dirs: bool,
     scan_ads: bool,
+    redact: bool,
+}
+
+fn save_last_sweep_roots(data_dir: &Path, roots: &[PathBuf]) {
+    if roots.is_empty() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(roots) {
+        let _ = fs::write(data_dir.join("last-sweep-roots.json"), json);
+    }
+}
+
+fn load_last_sweep_roots(data_dir: &Path) -> Vec<PathBuf> {
+    let Ok(raw) = fs::read_to_string(data_dir.join("last-sweep-roots.json")) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
 }
 
 fn cmd_scan(
@@ -678,6 +728,7 @@ fn cmd_scan(
         custom_paths,
         include_hidden_dirs,
         scan_ads,
+        redact,
     } = sweep_args;
     use std::time::Instant;
 
@@ -760,6 +811,7 @@ fn cmd_scan(
         sweep_opts.rules_dir = Some(paths.data_dir.join("rules"));
         let cancel = Arc::new(AtomicBool::new(false));
         let report = scanners::file_sweep::run_sweep(&sweep_opts, &cancel, |_| {});
+        save_last_sweep_roots(&paths.data_dir, &report.scanned_roots);
         scored.extend(report.findings.clone());
         sweep_summary = Some(report);
     }
@@ -769,10 +821,29 @@ fn cmd_scan(
 
     if let Some(ref fmt) = format_clean {
         if fmt == "sarif" || fmt == "json" {
-            let coverage = vec![cure_core::report::CoverageRow::checked(
-                "Persistence & Services",
-                format!("{} items evaluated", scored.len()),
-            )];
+            let mut coverage = collected.source_states.clone();
+            if let Some(ref sw) = sweep_summary {
+                if sw.permission_denied_dirs > 0 {
+                    coverage.push(cure_core::report::CoverageRow::not_checked(
+                        "File & ADS Heuristic Sweep",
+                        format!(
+                            "INCOMPLETE: {} files scanned ({} hidden, {} ADS streams), {} directories denied access",
+                            sw.files_scanned,
+                            sw.hidden_files_seen,
+                            sw.ads_streams_seen,
+                            sw.permission_denied_dirs
+                        ),
+                    ));
+                } else {
+                    coverage.push(cure_core::report::CoverageRow::checked(
+                        "File & ADS Heuristic Sweep",
+                        format!(
+                            "{} files scanned ({} hidden, {} ADS streams)",
+                            sw.files_scanned, sw.hidden_files_seen, sw.ads_streams_seen
+                        ),
+                    ));
+                }
+            }
             let report = cure_core::report::assemble(
                 cure_core::report::ScanInput {
                     persistence: scored,
@@ -781,7 +852,7 @@ fn cmd_scan(
                     canary_note: "CLI scan".to_string(),
                 },
                 coverage,
-                &cure_core::report::ReportOptions { redact: false },
+                &cure_core::report::ReportOptions { redact },
             );
             let rendered = if fmt == "sarif" {
                 cure_core::report::render_sarif(&report)
@@ -920,9 +991,46 @@ fn cmd_quarantine(
     id: &str,
     yes: bool,
     dry_run: bool,
+    include_files: bool,
+    deep: bool,
+    custom_paths: &[PathBuf],
 ) -> Result<(), Box<dyn Error>> {
     let collected = collect(paths);
-    let scored = score_all(&collected.entries, &collected.services);
+    let mut scored = score_all(&collected.entries, &collected.services);
+
+    if !scored.iter().any(|s| s.entry.id == id) {
+        let mut sweep_roots = custom_paths.to_vec();
+        if sweep_roots.is_empty() {
+            let saved = load_last_sweep_roots(&paths.data_dir);
+            sweep_roots.extend(saved);
+            if include_files || deep || sweep_roots.is_empty() {
+                let mode = if deep {
+                    scanners::file_sweep::SweepMode::Deep
+                } else {
+                    scanners::file_sweep::SweepMode::Quick
+                };
+                for r in scanners::file_sweep::default_roots(mode) {
+                    if !sweep_roots.contains(&r) {
+                        sweep_roots.push(r);
+                    }
+                }
+            }
+        }
+        if !sweep_roots.is_empty() {
+            let mut opts = scanners::file_sweep::SweepOptions::for_mode(if deep {
+                scanners::file_sweep::SweepMode::Deep
+            } else {
+                scanners::file_sweep::SweepMode::Custom
+            });
+            opts.custom_roots = sweep_roots;
+            opts.include_hidden_dirs = true;
+            opts.scan_ads = true;
+            opts.rules_dir = Some(paths.data_dir.join("rules"));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let sweep = scanners::file_sweep::run_sweep(&opts, &cancel, |_| {});
+            scored.extend(sweep.findings);
+        }
+    }
 
     let Some(found) = scored.iter().find(|s| s.entry.id == id) else {
         if quarantine::is_quarantined(&paths.data_dir, id) {
@@ -1081,13 +1189,20 @@ fn print_manual_guidance(found: &ScoredEntry) {
     }
 }
 
-fn cmd_undo(paths: &ResolvedPaths, id: &str) -> Result<(), Box<dyn Error>> {
-    // Scoped restore: the file may only go back under the scanned
-    // startup/task roots — a planted records.json must not redirect an
-    // elevated undo into a system location. The machine-wide Startup folder
-    // is ambient (always scanned), so it is always in scope.
+fn cmd_undo(
+    paths: &ResolvedPaths,
+    id: &str,
+    extra_paths: &[PathBuf],
+) -> Result<(), Box<dyn Error>> {
+    // Scoped restore: the file may only go back under scanned startup/task
+    // roots, known file-sweep drop-zone roots, or explicit --path roots
+    // supplied by the operator.
     let mut roots = vec![paths.startup_root.clone(), paths.tasks_root.clone()];
     roots.extend(cure_core::scanners::startup::default_common_startup_root());
+    roots.extend(cure_core::scanners::file_sweep::default_roots(
+        scanners::file_sweep::SweepMode::Deep,
+    ));
+    roots.extend(extra_paths.iter().cloned());
     match quarantine::undo_scoped(&paths.data_dir, id, Some(&roots)) {
         Ok(record) => {
             println!("restored: {}", record.quarantine_path.display());
@@ -2743,6 +2858,7 @@ mod tests {
                 custom_paths: &custom,
                 include_hidden_dirs: true,
                 scan_ads: true,
+                redact: true,
             },
         );
         assert!(res.is_ok(), "cmd_scan failed: {res:?}");
@@ -2751,6 +2867,87 @@ mod tests {
             body.contains("evil_loader.ps1"),
             "expected dot-dir script dropper in JSON report, got: {body}"
         );
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["redacted"], serde_json::Value::Bool(true));
+
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_cli_scan_quarantine_and_undo_ads_roundtrip() {
+        let temp = std::env::temp_dir().join(format!(
+            "cure_cli_ads_rt_{}_{}",
+            std::process::id(),
+            cure_core::agent::now_unix()
+        ));
+        let dropzone = temp.join("dropzone");
+        fs::create_dir_all(&dropzone).unwrap();
+        let host = dropzone.join("host_note.txt");
+        let host_body = b"SAFE_CLI_HOST_CONTENT";
+        fs::write(&host, host_body).unwrap();
+        let ads_path = format!("{}:evil_cli.ps1", host.to_string_lossy());
+        let ads_body = b"powershell -NoProfile -WindowStyle Hidden -EncodedCommand SGVsbG8=";
+        if fs::write(&ads_path, ads_body).is_err() {
+            let _ = fs::remove_dir_all(&temp);
+            return;
+        }
+
+        let paths = ResolvedPaths {
+            data_dir: temp.join("data"),
+            startup_root: temp.join("startup"),
+            tasks_root: temp.join("tasks"),
+        };
+        fs::create_dir_all(&paths.data_dir).unwrap();
+        fs::create_dir_all(&paths.startup_root).unwrap();
+        fs::create_dir_all(&paths.tasks_root).unwrap();
+
+        let out_json = temp.join("ads_scan.json");
+        let custom = [dropzone.clone()];
+        cmd_scan(
+            &paths,
+            Some("json"),
+            Some(&out_json),
+            CliSweepArgs {
+                include_files: true,
+                deep: false,
+                custom_paths: &custom,
+                include_hidden_dirs: true,
+                scan_ads: true,
+                redact: true,
+            },
+        )
+        .unwrap();
+
+        let report: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        assert_eq!(report["redacted"], serde_json::Value::Bool(true));
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["name"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("evil_cli.ps1"))),
+            "expected ADS finding in structured JSON report"
+        );
+
+        let ads_id = cure_core::model::PersistenceEntry::new(
+            PersistenceSource::FileHeuristic,
+            "host_note.txt:evil_cli.ps1",
+            ads_path.clone(),
+            host.to_string_lossy().into_owned(),
+        )
+        .id;
+
+        cmd_quarantine(&paths, &ads_id, true, false, false, false, &[]).unwrap();
+        assert_eq!(fs::read(&host).unwrap(), host_body);
+        assert!(fs::File::open(&ads_path).is_err());
+
+        cmd_undo(&paths, &ads_id, &[]).unwrap();
+        assert_eq!(fs::read(&ads_path).unwrap(), ads_body);
+        assert_eq!(fs::read(&host).unwrap(), host_body);
 
         let _ = fs::remove_dir_all(&temp);
     }

@@ -38,7 +38,7 @@ Most modern viruses and trojans don't look like `.exe` files anymore. Modern att
 
 - **Instant Local Heuristics:** Evaluates command line flags, entropy, and drop zones in real-time. No cloud required.
 - **10-Surface Deep Inspection:** Scans Registry Run/RunOnce, IFEO, AppInit DLLs, COM Hijacks, Active Setup, WMI, Services, Tasks, and Startup Folders.
-- **Move, Never Delete:** Every flagged threat is safely isolated into an encrypted, SHA-256 sealed quarantine vault. If needed, you can restore any file with **1-click undo**.
+- **Move, Never Delete:** Every flagged threat is safely isolated into an ACL-preserved, SHA-256 indexed quarantine vault. If needed, you can restore any file with **1-click undo**.
 - **100% Offline & Zero Telemetry:** No data ever leaves your computer. No accounts, no background tracking, no internet connection required.
 
 ---
@@ -49,11 +49,11 @@ Most modern viruses and trojans don't look like `.exe` files anymore. Modern att
 - **Cyber-Cat & Neural Heuristic Scanner:** Inspects persistence hooks, running processes, hidden dot-folders, PE anomalies/entropy, obfuscated scripts, and NTFS Alternate Data Streams (`Quick Sweep`, `Deep + Hidden`, and `Custom Folder`).
 - **Safe Test Threat Button:** Test detection capabilities anytime with a single click—spawns a harmless test dropper in `%TEMP%` to verify the scanner.
 - **Quarantine Vault (`Restore (Undo)` + Typed-`DELETE` Purge):** Safe-moved files and isolated NTFS ADS payloads (leaving host files intact) land in an ACL-snapshotted, SHA-256 verified vault with 1-click **Restore (Undo)** and explicit typed-`DELETE` permanent purge confirmation.
-- **Custom Rules Engine & SARIF Export:** Add local rules (`%APPDATA%\cure\rules\*.rule`) and export sanitized **SARIF v2.1.0** or JSON forensic dossiers.
+- **Custom Rules Engine & SARIF Export:** Add local rules (`%LOCALAPPDATA%\CURE\rules\*.rule`) and export sanitized **SARIF v2.1.0** or JSON forensic dossiers.
 
 ### 2. 🤖 AI Agents Radar (`#view-agents`)
 - **Coding Bot Discovery:** Automatically identifies running AI coding agents and local LLM engines (Antigravity, Claude Code, Cursor, OpenCode, Codex, Ollama, LM Studio).
-- **Process & Memory Telemetry:** Groups multi-process instances (e.g., 7 child PIDs) into a unified telemetry card with real-time RAM and port tracking.
+- **Process & Memory Telemetry:** Groups multi-process instances (e.g., 7 child PIDs) into a unified telemetry card with Authenticode verification and real-time RAM telemetry.
 - **Credential Protection:** Automatically masks sensitive API keys, session tokens, and secrets from reports and displays.
 
 ### 3. 💾 Storage & Move Rescue (`#cleanup-view`)
@@ -80,7 +80,7 @@ cure scan --deep
 # Inspect a custom directory or rescue drive recursively
 cure scan --path D:\SuspectDrop --no-ads
 
-# Export results in SARIF v2.1.0 for GitHub Actions / CI/CD
+# Export results in SARIF v2.1.0 for GitHub Actions / CI/CD (paths sanitized by default; add --full-paths to include raw user paths)
 cure scan --format sarif --output results.sarif
 
 # Discover running AI agents and LLM processes
@@ -90,7 +90,7 @@ cure agents
 cure storage scan --depth deep --abandoned
 cure storage duplicates --root C:\Users
 
-# Quarantine a detected threat (safely reversible via 1-step undo)
+# Quarantine a detected threat (including --files / --deep / --path / ADS findings; reversible via 1-step undo)
 cure quarantine <id>
 cure undo <id>
 ```
@@ -125,7 +125,7 @@ cargo run --release -p cure_cli -- scan
 
 ## 🧪 Comprehensive Verification Suite
 
-C.U.R.E is backed by **670+ automated unit, integration, and sealed-sandbox tests** (`671` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
+C.U.R.E is backed by **670+ automated unit, integration, and sealed-sandbox tests** (`674` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
 
 ```powershell
 # Run all workspace & GUI tests
