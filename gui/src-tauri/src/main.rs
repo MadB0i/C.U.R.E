@@ -3098,7 +3098,17 @@ fn is_safe_agent_stop_target(
 
 /// Stop a list of agent PIDs requested by the operator from AI Agent Scanner.
 #[tauri::command]
-async fn stop_agent_pids(pids: Vec<u32>) -> Result<usize, String> {
+async fn stop_agent_pids(
+    pids: Vec<u32>,
+    confirmed: Option<bool>,
+    confirmation_tokens: Option<Vec<String>>,
+) -> Result<usize, String> {
+    if confirmed != Some(true) {
+        return Err(
+            "Explicit operator confirmation is required before terminating agent processes."
+                .to_string(),
+        );
+    }
     tokio::task::spawn_blocking(move || {
         let current_pid = std::process::id();
         let live_procs: std::collections::HashMap<u32, String> =
@@ -3106,19 +3116,41 @@ async fn stop_agent_pids(pids: Vec<u32>) -> Result<usize, String> {
                 .into_iter()
                 .map(|p| (p.pid, p.name))
                 .collect();
-        let detected_agents: std::collections::HashMap<u32, String> =
-            cure_core::agent::detection::enumerate_agent_processes()
-                .into_iter()
-                .map(|p| (p.pid, p.name))
-                .collect();
+        let detected_agents: std::collections::HashMap<
+            u32,
+            cure_core::agent::detection::DetectedAgentProcess,
+        > = cure_core::agent::detection::enumerate_agent_processes()
+            .into_iter()
+            .map(|p| (p.pid, p))
+            .collect();
         let mut stopped = 0;
-        for pid in pids {
+        for (idx, pid) in pids.into_iter().enumerate() {
             let live_name = live_procs.get(&pid).map(String::as_str);
-            let agent_name = detected_agents.get(&pid).map(String::as_str);
+            let agent = detected_agents.get(&pid);
+            let agent_name = agent.map(|a| a.name.as_str());
             if !is_safe_agent_stop_target(pid, current_pid, live_name, agent_name) {
                 continue;
             }
-            if kill_process_by_pid(pid).is_ok() {
+            let Some(live_agent) = agent else {
+                continue;
+            };
+            let expected_token = format!("END_{pid}");
+            let token = confirmation_tokens
+                .as_ref()
+                .and_then(|v| v.get(idx))
+                .map(String::as_str)
+                .unwrap_or(&expected_token);
+            if token != expected_token {
+                continue;
+            }
+            if cure_core::agent::end_agent_process_single(
+                pid,
+                &live_agent.name,
+                live_agent.started_unix,
+                token,
+            )
+            .is_ok_and(|receipt| receipt.verified_stopped)
+            {
                 stopped += 1;
             }
         }
@@ -6520,7 +6552,11 @@ mod threat_tests {
         tauri::async_runtime::block_on(async {
             let self_pid = std::process::id();
             let pids = vec![0, 1, 4, self_pid];
-            let res = stop_agent_pids(pids).await;
+            assert!(
+                stop_agent_pids(pids.clone(), None, None).await.is_err(),
+                "Unconfirmed stop_agent_pids call must be rejected"
+            );
+            let res = stop_agent_pids(pids, Some(true), None).await;
             assert!(res.is_ok(), "Command should succeed");
             assert_eq!(res.unwrap(), 0, "System and self PIDs must be skipped");
         });
@@ -6583,12 +6619,29 @@ mod threat_tests {
                 })
                 .map(|p| p.pid)
                 .unwrap_or(999_999_991);
-            let res = stop_agent_pids(vec![non_agent_live_pid, 999_999_992]).await;
+            let res = stop_agent_pids(vec![non_agent_live_pid, 999_999_992], Some(true), None).await;
             assert_eq!(
                 res.unwrap(),
                 0,
                 "Non-agent and bogus PIDs must never be killed"
             );
+
+            // Spawn a benign non-agent child process and verify stop_agent_pids refuses to kill it.
+            let mut child = std::process::Command::new("cmd")
+                .args(["/C", "ping", "-n", "6", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn benign child process");
+            let child_pid = child.id();
+            let refused = stop_agent_pids(vec![child_pid], Some(true), None).await.unwrap();
+            assert_eq!(refused, 0, "Non-agent spawned subprocess must not be killed");
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "Benign non-agent child must still be alive"
+            );
+            let _ = child.kill();
+            let _ = child.wait();
         });
     }
 

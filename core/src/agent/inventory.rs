@@ -434,6 +434,14 @@ fn collect_installed_folders(
             }
         }
 
+        if truncated {
+            incomplete.push(IncompleteItem {
+                area: "Installed agent folders".to_string(),
+                path: path.to_string_lossy().into_owned(),
+                reason: "Folder size metadata walk capped at depth/entry limit".to_string(),
+            });
+        }
+
         let size_class = classify_size(total_bytes, truncated);
         let evidence = Evidence::observed(format!(
             "Observed directory metadata at {} ({}, {} entries; conversation contents not read)",
@@ -608,6 +616,11 @@ where
                 continue;
             };
             if fsx::is_reparse_point(&md) {
+                incomplete.push(IncompleteItem {
+                    area: "Secret exposure audit".to_string(),
+                    path: p.to_string_lossy().into_owned(),
+                    reason: "Reparse point / symlink skipped".to_string(),
+                });
                 continue;
             }
             let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
@@ -931,28 +944,72 @@ fn parse_toml_string_array(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if ch == '#' && !in_single && !in_double {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+fn parse_toml_section_name(rest: &str) -> Option<(String, bool)> {
+    let trimmed = rest.trim();
+    if trimmed.ends_with(".env") && !trimmed.ends_with("\".env\"") && !trimmed.ends_with("'.env'") {
+        let srv = trimmed[..trimmed.len() - 4].trim();
+        return Some((unquote_toml_str(srv), true));
+    }
+    // Single quoted key (`"my.dotted.srv"` / `'srv'`) or bare key without unquoted dots
+    let is_quoted = (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2);
+    if is_quoted || !trimmed.contains('.') {
+        Some((unquote_toml_str(trimmed), false))
+    } else {
+        None
+    }
+}
+
 fn parse_codex_toml(path: &Path, raw: &str, out: &mut Vec<McpServerEntry>) {
     let mut drafts: std::collections::BTreeMap<String, TomlMcpDraft> =
         std::collections::BTreeMap::new();
     let mut current_server: Option<(String, bool)> = None; // (server_name, is_env_table)
+    let mut multiline_args: Option<(String, String)> = None; // (server_name, accumulated_rhs)
 
     for line in raw.lines() {
-        let code = line.split('#').next().unwrap_or("").trim();
+        let code = strip_toml_comment(line).trim();
         if code.is_empty() {
+            continue;
+        }
+        if let Some((srv_name, mut acc)) = multiline_args.take() {
+            acc.push(' ');
+            acc.push_str(code);
+            if acc.contains(']') {
+                let entry = drafts.entry(srv_name).or_default();
+                entry.args = parse_toml_string_array(&acc);
+            } else {
+                multiline_args = Some((srv_name, acc));
+            }
             continue;
         }
         if code.starts_with('[') && code.ends_with(']') {
             let header = &code[1..code.len() - 1].trim();
             if let Some(rest) = header.strip_prefix("mcp_servers.") {
-                if let Some(srv) = rest.strip_suffix(".env") {
-                    let clean = unquote_toml_str(srv);
-                    current_server = Some((clean, true));
-                } else if !rest.contains('.') {
-                    let clean = unquote_toml_str(rest);
-                    current_server = Some((clean, false));
-                } else {
-                    current_server = None;
-                }
+                current_server = parse_toml_section_name(rest);
             } else {
                 current_server = None;
             }
@@ -975,7 +1032,13 @@ fn parse_codex_toml(path: &Path, raw: &str, out: &mut Vec<McpServerEntry>) {
         }
         match key.as_str() {
             "command" => entry.command = Some(unquote_toml_str(val)),
-            "args" => entry.args = parse_toml_string_array(val),
+            "args" => {
+                if val.starts_with('[') && !val.contains(']') {
+                    multiline_args = Some((srv_name.clone(), val.to_string()));
+                } else {
+                    entry.args = parse_toml_string_array(val);
+                }
+            }
             "url" => entry.url = Some(unquote_toml_str(val)),
             "type" | "transport" => entry.transport = Some(unquote_toml_str(val)),
             "env" if val.starts_with('{') && val.ends_with('}') => {
@@ -1192,6 +1255,65 @@ fn extract_kv_on_line(line: &str) -> Option<(String, String)> {
     None
 }
 
+fn shannon_entropy_ascii(s: &str) -> f64 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let mut freq = [0usize; 256];
+    for &b in s.as_bytes() {
+        freq[b as usize] += 1;
+    }
+    let len = s.len() as f64;
+    let mut ent = 0.0;
+    for &c in &freq {
+        if c > 0 {
+            let p = c as f64 / len;
+            ent -= p * p.log2();
+        }
+    }
+    ent
+}
+
+fn looks_like_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+}
+
+fn is_generic_high_entropy_secret(tok: &str) -> bool {
+    let t = tok.trim_matches(['"', '\'', ',', ';']);
+    if t.len() < 24 || t.len() > 128 {
+        return false;
+    }
+    if t.contains("://")
+        || t.contains('\\')
+        || t.contains('/')
+        || t.contains('.')
+        || looks_like_uuid(t)
+        || is_placeholder_value(t)
+        || !t.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return false;
+    }
+    let classes = [
+        t.bytes().any(|b| b.is_ascii_uppercase()),
+        t.bytes().any(|b| b.is_ascii_lowercase()),
+        t.bytes().any(|b| b.is_ascii_digit()),
+        t.bytes().any(|b| !b.is_ascii_alphanumeric()),
+    ]
+    .into_iter()
+    .filter(|&b| b)
+    .count();
+    classes >= 3 && shannon_entropy_ascii(t) >= 3.85
+}
+
 fn scan_text_for_secrets(path: &Path, text: &str, out: &mut Vec<SecretExposureFinding>) {
     let path_str = path.to_string_lossy().into_owned();
     let mut recorded_lines: HashSet<usize> = HashSet::new();
@@ -1245,6 +1367,20 @@ fn scan_text_for_secrets(path: &Path, text: &str, out: &mut Vec<SecretExposureFi
                     status: "found, masked".to_string(),
                     evidence: Evidence::observed(format!(
                         "Observed secret-like variable '{var_name}' in {} line {} (found, masked)",
+                        path.display(),
+                        line_no
+                    )),
+                });
+            } else if is_generic_high_entropy_secret(&val) {
+                recorded_lines.insert(line_no);
+                out.push(SecretExposureFinding {
+                    key_type: "High-entropy credential / token".to_string(),
+                    variable_name: Some(var_name.clone()),
+                    file_path: path_str.clone(),
+                    line_number: Some(line_no),
+                    status: "found, masked".to_string(),
+                    evidence: Evidence::observed(format!(
+                        "Observed high-entropy credential in '{var_name}' at {} line {} (found, masked)",
                         path.display(),
                         line_no
                     )),
@@ -1381,7 +1517,17 @@ fn collect_editor_extensions(
             continue;
         };
 
-        for ent in rd.flatten().take(MAX_EXTENSIONS_PER_ROOT) {
+        for (seen_in_root, ent) in rd.flatten().enumerate() {
+            if seen_in_root >= MAX_EXTENSIONS_PER_ROOT {
+                incomplete.push(IncompleteItem {
+                    area: "Editor AI extensions".to_string(),
+                    path: root.to_string_lossy().into_owned(),
+                    reason: format!(
+                        "Extension enumeration capped at {MAX_EXTENSIONS_PER_ROOT} entries"
+                    ),
+                });
+                break;
+            }
             let ext_dir = ent.path();
             let Ok(emd) = fs::symlink_metadata(&ext_dir) else {
                 continue;
@@ -1836,5 +1982,50 @@ DOC_TOKEN = "ghp_ExampleGitHubPatTokenValue1234567890"
             report.editor_extensions[0].extension_id,
             "anthropic.claude-code"
         );
+    }
+
+    #[test]
+    fn multiline_toml_quoted_hash_and_high_entropy_secrets_handled_cleanly() {
+        let dir = tempdir().unwrap();
+        let toml_path = dir.path().join("config.toml");
+        let toml_raw = r#"
+[mcp_servers."my.dotted.server"]
+command = "npx"
+args = [
+  "-y",
+  "@acme/mcp-tool"
+]
+url = "https://mcp.example.com/sse#v2"
+
+[mcp_servers."my.dotted.server".env]
+ACME_MODE = "strict"
+"#;
+        let mut servers = Vec::new();
+        parse_codex_toml(&toml_path, toml_raw, &mut servers);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "my.dotted.server");
+        assert_eq!(servers[0].args, vec!["-y", "@acme/mcp-tool"]);
+        assert!(servers[0]
+            .observed_facts
+            .iter()
+            .any(|f| f.contains("https://mcp.example.com")));
+        assert_eq!(servers[0].env_var_names, vec!["ACME_MODE"]);
+
+        let env_path = dir.path().join(".env");
+        let high_ent = "mK9pQ2vR8zL4tW7nB5xY3cF1jD6hG0aS";
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let path_val = r"C:\Users\demo\Workspace\some_really_long_folder_name\project";
+        let mut findings = Vec::new();
+        let text =
+            format!("APP_CONFIG_VALUE={high_ent}\nREQUEST_ID={uuid}\nWORKSPACE_DIR={path_val}\n");
+        scan_text_for_secrets(&env_path, &text, &mut findings);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].variable_name.as_deref(),
+            Some("APP_CONFIG_VALUE")
+        );
+        assert_eq!(findings[0].status, "found, masked");
+        let serialized = serde_json::to_string(&findings).unwrap();
+        assert!(!serialized.contains(high_ent));
     }
 }

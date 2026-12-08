@@ -125,7 +125,7 @@ cargo run --release -p cure_cli -- scan
 
 ## 🧪 Comprehensive Verification Suite
 
-C.U.R.E is backed by **680+ automated unit, integration, and sealed-sandbox tests** (`684` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
+C.U.R.E is backed by **680+ automated unit, integration, and sealed-sandbox tests** (`686` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
 
 ```powershell
 # Run all workspace & GUI tests

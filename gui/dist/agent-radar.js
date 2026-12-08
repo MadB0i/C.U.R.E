@@ -431,12 +431,21 @@
       stopBtn.textContent = "Stop Agent";
       stopBtn.addEventListener("click", async function (e) {
         e.stopPropagation();
+        const ok = window.confirm(
+          `Stop ${g.name} (${g.pids.length} process${g.pids.length === 1 ? "" : "es"}: ${g.pids.join(", ")})?\n\n` +
+          `C.U.R.E will attempt a graceful close first and verify process exit.`
+        );
+        if (!ok) return;
         stopBtn.disabled = true;
         stopBtn.textContent = "Stopping...";
         item.classList.add("ar-item-swatting");
         setOculusState("scanning", "TERMINATING AGENT PROCESSES…", `PIDS: ${g.pids.join(", ")}`);
         try {
-          await invoke("stop_agent_pids", { pids: g.pids });
+          await invoke("stop_agent_pids", {
+            pids: g.pids,
+            confirmed: true,
+            confirmationTokens: g.pids.map((p) => "END_" + p),
+          });
           setTimeout(scanAgents, 650);
         } catch (err) {
           item.classList.remove("ar-item-swatting");

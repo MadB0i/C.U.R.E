@@ -6599,6 +6599,22 @@
   border-color: #7dd3fc !important;
 }
 
+.ar-oculus-core .oculus-footer {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.ar-oculus-core .ar-sensor-badge {
+  white-space: nowrap;
+  padding: 3px 9px;
+  font-size: 9.5px;
+}
+
+.ar-oculus-core .oculus-sub-status {
+  white-space: nowrap;
+  font-size: 9.5px;
+}
+
 :root[data-theme="light"] #ar-sensor-label {
   color: #075985 !important;
 }
