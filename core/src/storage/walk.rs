@@ -158,13 +158,8 @@ pub fn is_skipped_system_dir(path: &Path, root: &Path) -> bool {
     }
 
     // Heavy deep recursive loops: UWP virtualized LocalCache and git object databases
-    if trimmed.ends_with(r"\.git\objects")
+    trimmed.ends_with(r"\.git\objects")
         || (trimmed.contains(r"\appdata\local\packages") && trimmed.contains(r"\localcache"))
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Walk one root and append its files and folder aggregates to `sink`.

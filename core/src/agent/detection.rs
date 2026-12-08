@@ -125,17 +125,13 @@ fn is_secret_name(name: &str) -> bool {
     if SECRET_FLAG_NAMES.contains(&lower.as_str()) {
         return true;
     }
-    if !bare.is_empty()
+    !bare.is_empty()
         && bare
             .chars()
             .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
         && ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"]
             .iter()
             .any(|suffix| lower.ends_with(&suffix.to_ascii_lowercase()))
-    {
-        return true;
-    }
-    false
 }
 
 fn is_secret_like(token: &str) -> bool {
@@ -148,10 +144,7 @@ fn is_secret_like(token: &str) -> bool {
     let digits = token.chars().filter(|c| c.is_ascii_digit()).count();
     let has_upper = token.chars().any(|c| c.is_ascii_uppercase());
     let has_lower = token.chars().any(|c| c.is_ascii_lowercase());
-    if digits >= 8 || (has_upper && has_lower && digits >= 1) {
-        return true;
-    }
-    false
+    digits >= 8 || (has_upper && has_lower && digits >= 1)
 }
 
 // ---------------------------------------------------------------------------

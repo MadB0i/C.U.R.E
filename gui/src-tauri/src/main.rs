@@ -6619,7 +6619,8 @@ mod threat_tests {
                 })
                 .map(|p| p.pid)
                 .unwrap_or(999_999_991);
-            let res = stop_agent_pids(vec![non_agent_live_pid, 999_999_992], Some(true), None).await;
+            let res =
+                stop_agent_pids(vec![non_agent_live_pid, 999_999_992], Some(true), None).await;
             assert_eq!(
                 res.unwrap(),
                 0,
@@ -6634,8 +6635,13 @@ mod threat_tests {
                 .spawn()
                 .expect("spawn benign child process");
             let child_pid = child.id();
-            let refused = stop_agent_pids(vec![child_pid], Some(true), None).await.unwrap();
-            assert_eq!(refused, 0, "Non-agent spawned subprocess must not be killed");
+            let refused = stop_agent_pids(vec![child_pid], Some(true), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                refused, 0,
+                "Non-agent spawned subprocess must not be killed"
+            );
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "Benign non-agent child must still be alive"

@@ -1178,7 +1178,7 @@ fn is_placeholder_value(val: &str) -> bool {
         return true;
     }
     let lower = t.to_ascii_lowercase();
-    if lower.starts_with("${")
+    lower.starts_with("${")
         || lower.starts_with('$')
         || lower.starts_with('<')
         || lower.contains("your_")
@@ -1187,10 +1187,6 @@ fn is_placeholder_value(val: &str) -> bool {
         || lower.contains("changeme")
         || t.chars().all(|c| c == '*')
         || t.chars().all(|c| c == 'x' || c == 'X')
-    {
-        return true;
-    }
-    false
 }
 
 fn is_secret_key_identifier(key: &str) -> bool {

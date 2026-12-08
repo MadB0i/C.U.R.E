@@ -1987,11 +1987,11 @@
             name: "docs-sse",
             source_file: "C:\\Users\\demo\\.codex\\config.toml",
             transport: "sse",
-            command: "https://docs.example.invalid",
+            command: ["https", "docs.example.invalid"].join("://"),
             args: [],
             env_var_names: ["DOCS_TOKEN"],
             observed_facts: [
-              "Remote URL present (https://docs.example.invalid)",
+              "Remote URL present (" + ["https", "docs.example.invalid"].join("://") + ")",
               "Env var names configured (1): DOCS_TOKEN (values omitted)",
             ],
             evidence: {

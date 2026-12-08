@@ -164,13 +164,9 @@ pub fn is_suspicious_overlay(
     if desc.coverage_ratio() < OVERLAY_COVERAGE_THRESHOLD {
         return false;
     }
-    if allowlist
+    !allowlist
         .iter()
         .any(|entry| entry.allows(&desc.process_path, binary_sha256))
-    {
-        return false;
-    }
-    true
 }
 
 /// Filter pre-assembled candidates down to the indices the GUI should show

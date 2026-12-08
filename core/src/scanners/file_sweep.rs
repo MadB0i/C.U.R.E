@@ -203,17 +203,13 @@ fn should_skip_subdir(path: &Path, dir_name: &str, options: &SweepOptions) -> bo
         .to_string_lossy()
         .replace('/', "\\")
         .to_ascii_lowercase();
-    if full_lower.ends_with("\\.git\\objects")
+    full_lower.ends_with("\\.git\\objects")
         || full_lower.ends_with("\\target\\debug")
         || full_lower.ends_with("\\target\\release")
         || full_lower.ends_with("\\windows\\system32")
         || full_lower.ends_with("\\windows\\syswow64")
         || (full_lower.contains("\\appdata\\local\\packages\\")
             && full_lower.contains("\\localcache"))
-    {
-        return true;
-    }
-    false
 }
 
 fn read_head_bytes(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
