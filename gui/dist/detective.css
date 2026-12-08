@@ -1091,3 +1091,19 @@
   gap: 4px;
   vertical-align: middle;
 }
+
+/* --- Reduced motion (final override) ---------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .dt-radar-sweep-beam,
+  .dt-radar-center-blip,
+  .dt-skeleton-card::after,
+  .dt-stat-card.is-scanning,
+  .dt-timeline li.is-active-scan,
+  .dt-arc,
+  .dt-stat-card,
+  .dt-timeline li::before,
+  .dt-lead-button {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}

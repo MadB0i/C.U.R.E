@@ -1,5 +1,5 @@
 /* ==========================================================================
-   C.U.R.E — Cyber-Cat Companion Mascot Styles
+   C.U.R.E — Cyber-Cat Companion Styles (GPU-Composited 60fps + Light Parity)
    ========================================================================== */
 .cyber-cat-wrapper {
   display: inline-flex;
@@ -15,85 +15,119 @@
 .cyber-cat {
   width: 100%;
   height: 100%;
-  max-width: 150px;
-  max-height: 130px;
+  max-width: 132px;
+  max-height: 106px;
   overflow: visible;
-  transition: transform 0.25s ease;
+  transform-origin: 50% 60%;
+  transition: transform var(--dur-med, 260ms) var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+  will-change: transform;
 }
 
-/* Part Setup */
+/* Part Transforms (SVG transform-box GPU-composited) */
+.cyber-cat .cat-torso-group {
+  transform-origin: 48px 50px;
+}
+
+.cyber-cat .cat-head-group {
+  transform-origin: 53px 26px;
+}
+
 .cyber-cat .cat-tail-group {
-  transform-origin: 18px 46px;
+  transform-origin: 18px 47px;
+}
+
+.cyber-cat .cat-ear-l-wrap {
+  transform-origin: 43px 14px;
+}
+
+.cyber-cat .cat-ear-r-wrap {
+  transform-origin: 62px 14px;
 }
 
 .cyber-cat .cat-paw-front {
-  transform-origin: 48px 52px;
+  transform-origin: 51px 55px;
 }
 
-.cyber-cat .cat-laser {
+.cyber-cat .cat-energy-ring {
+  transform-origin: 48px 36px;
+  transition: opacity 0.3s ease, stroke 0.3s ease;
+}
+
+.cyber-cat .cat-threat-aura {
+  transform-origin: 48px 36px;
   opacity: 0;
-  transition: opacity 0.2s ease;
+}
+
+.cyber-cat .cat-visor-sweep {
+  opacity: 0;
+  transform: translateX(-16px);
 }
 
 .cyber-cat .cat-alert-badge {
   opacity: 0;
-  transform-origin: 58px 10px;
-  transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.18, 0.89, 0.32, 1.28);
+  transform-origin: 71px 10px;
+  transition: opacity 0.2s ease, transform 0.25s var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .cyber-cat .cat-virus-cube {
   opacity: 0;
-  transform-origin: 54px 44px;
+  transform-origin: 66px 49px;
 }
 
 .cyber-cat .cat-vortex {
   opacity: 0;
-  transform-origin: 74px 50px;
+  transform-origin: 80px 51px;
 }
 
 .cyber-cat .cat-shield {
-  opacity: 0.85;
-  transition: opacity 0.3s ease, filter 0.3s ease;
+  opacity: 0.9;
+  transform-origin: 19px 31px;
+  transition: opacity 0.3s ease, transform 0.3s ease;
 }
 
 /* --------------------------------------------------------------------------
-   State 1: IDLE / CLEAN (Calm Relaxing / Green Shield)
+   State 1: IDLE / READY (Breathing + Blink + Occasional Ear Twitch + Visor Glow)
    -------------------------------------------------------------------------- */
+.cyber-cat.cat-idle .cat-torso-group {
+  animation: catBreath 3.6s ease-in-out infinite;
+}
+
 .cyber-cat.cat-idle .cat-tail-group,
 .cyber-cat.cat-clean .cat-tail-group {
-  animation: catTailSway 3s ease-in-out infinite;
+  animation: catTailSway 3.4s ease-in-out infinite;
+}
+
+.cyber-cat.cat-idle .cat-ear-r-wrap {
+  animation: catIdleEarTwitch 6.5s ease-in-out infinite;
 }
 
 .cyber-cat.cat-idle .cat-eye,
 .cyber-cat.cat-clean .cat-eye {
-  animation: catSoftBlink 4.5s ease-in-out infinite;
-  transform-origin: 44px 18px;
+  animation: catSoftBlink 4.8s ease-in-out infinite;
+  transform-origin: 53px 19.5px;
 }
 
-.cyber-cat.cat-clean .cat-eye {
-  fill: #10b981 !important;
-  filter: drop-shadow(0 0 5px rgba(16, 185, 129, 0.9)) !important;
+.cyber-cat.cat-idle .cat-visor-glass {
+  animation: catVisorIdlePulse 3.6s ease-in-out infinite;
 }
 
-.cyber-cat.cat-clean .cat-shield {
-  opacity: 1;
-  filter: drop-shadow(0 0 8px rgba(16, 185, 129, 0.6));
-  animation: catShieldPulse 2.5s ease-in-out infinite alternate;
-}
-
-.cyber-cat.cat-clean {
-  animation: catGentlePurr 2.2s ease-in-out infinite;
+.cyber-cat.cat-idle .cat-energy-ring {
+  animation: catRingIdle 16s linear infinite;
 }
 
 /* --------------------------------------------------------------------------
-   State 2: SCANNING (Hunter Mode + Laser Sweep)
+   State 2: SCANNING (Active Visor Sweep + Alert Ears + Progress-Synced Ring)
    -------------------------------------------------------------------------- */
 .cyber-cat.cat-scanning {
-  transform: translateY(2px) scale(1.02);
+  transform: translateY(1px) scale(1.03);
+}
+
+.cyber-cat.cat-scanning .cat-head-group {
+  animation: catHunterHead 1.8s ease-in-out infinite alternate;
 }
 
 .cyber-cat.cat-scanning .cat-tail-group {
-  animation: catTailTwitch 0.8s ease-in-out infinite alternate;
+  animation: catTailTwitch 0.75s ease-in-out infinite alternate;
 }
 
 .cyber-cat.cat-scanning .cat-eyes {
@@ -101,30 +135,62 @@
 }
 
 .cyber-cat.cat-scanning .cat-eye {
-  fill: #00f0ff !important;
-  filter: drop-shadow(0 0 6px #00f0ff) !important;
+  fill: #00f0ff;
 }
 
-.cyber-cat.cat-scanning .cat-ear-l,
-.cyber-cat.cat-scanning .cat-ear-r {
-  animation: catEarTwitch 1.6s ease-in-out infinite;
+.cyber-cat.cat-scanning .cat-visor-glass {
+  opacity: 0.65;
+}
+
+.cyber-cat.cat-scanning .cat-visor-sweep {
+  opacity: 0.9;
+  animation: catVisorSweep var(--cat-sweep-dur, 1.1s) ease-in-out infinite alternate;
+}
+
+.cyber-cat.cat-scanning .cat-ear-l-wrap,
+.cyber-cat.cat-scanning .cat-ear-r-wrap {
+  animation: catEarAlertTwitch 1.3s ease-in-out infinite;
+}
+
+.cyber-cat.cat-scanning .cat-energy-ring {
+  opacity: 0.85;
+  stroke: #38bdf8;
+  animation: catRingScan 2.8s linear infinite;
 }
 
 /* --------------------------------------------------------------------------
-   State 3: THREAT-FOUND (Alert Mode + Crimson Eyes + Exclamation Badge)
+   State 3: THREAT-FOUND (Sharp Alert Posture + Red/Amber Aura + Badge)
    -------------------------------------------------------------------------- */
 .cyber-cat.cat-threat-found {
-  animation: catAlertArch 0.4s ease-out forwards;
+  transform: translateY(-2px) scale(1.05);
+}
+
+.cyber-cat.cat-threat-found .cat-torso-group {
+  animation: catAlertArch 0.35s var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) forwards;
 }
 
 .cyber-cat.cat-threat-found .cat-eye {
-  fill: #f43f5e !important;
-  filter: drop-shadow(0 0 7px #f43f5e) !important;
+  fill: #f43f5e;
+}
+
+.cyber-cat.cat-threat-found .cat-visor-frame {
+  stroke: #f59e0b;
+  opacity: 0.9;
+}
+
+.cyber-cat.cat-threat-found .cat-visor-sweep {
+  opacity: 0.75;
+  fill: #f43f5e;
+  animation: catVisorSweep 0.6s ease-in-out infinite alternate;
+}
+
+.cyber-cat.cat-threat-found .cat-threat-aura {
+  animation: catThreatAuraPulse 1.4s ease-out infinite;
 }
 
 .cyber-cat.cat-threat-found .cat-alert-badge {
   opacity: 1;
-  animation: catAlertBadgePop 0.5s cubic-bezier(0.18, 0.89, 0.32, 1.28) forwards;
+  animation: catAlertBadgePop 0.45s var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) forwards;
 }
 
 .cyber-cat.cat-threat-found .cat-tail-group {
@@ -132,39 +198,116 @@
 }
 
 /* --------------------------------------------------------------------------
-   State 4: DELETING (Paw Swat Knocking Threat into Vortex)
+   State 4: DELETING / SWAT (Paw Knocking Threat Cube into Vault Vortex)
    -------------------------------------------------------------------------- */
 .cyber-cat.cat-deleting .cat-paw-front {
-  animation: catPawSwat 0.75s cubic-bezier(0.18, 0.89, 0.32, 1.28) forwards;
+  animation: catPawSwat 0.65s var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) forwards;
 }
 
 .cyber-cat.cat-deleting .cat-virus-cube {
   opacity: 1;
-  animation: catCubeKnockout 0.75s ease-out forwards;
+  animation: catCubeKnockout 0.65s ease-out forwards;
 }
 
 .cyber-cat.cat-deleting .cat-vortex {
   opacity: 1;
-  animation: catVortexSpin 0.75s linear infinite;
+  animation: catVortexSpin 0.65s linear infinite;
 }
 
 /* --------------------------------------------------------------------------
-   State 5: MOVING (For storage transfers)
+   State 5: CLEAN / SECURED (Calm Emerald Shield Pulse)
    -------------------------------------------------------------------------- */
-.cyber-cat.cat-moving {
-  animation: catTrot 0.45s ease-in-out infinite alternate;
+.cyber-cat.cat-clean .cat-eye {
+  fill: #10b981;
 }
 
-.cyber-cat.cat-moving .cat-paw-front {
-  animation: catPawPush 0.45s ease-in-out infinite alternate;
+.cyber-cat.cat-clean .cat-visor-frame {
+  stroke: #10b981;
+  opacity: 0.75;
 }
 
-.cyber-cat.cat-moving .cat-virus-cube {
+.cyber-cat.cat-clean .cat-energy-ring {
+  stroke: #10b981;
+  opacity: 0.5;
+  animation: catRingIdle 22s linear infinite;
+}
+
+.cyber-cat.cat-clean .cat-shield {
   opacity: 1;
-  animation: catCubeBob 0.45s ease-in-out infinite alternate;
+  animation: catShieldPulse 2.4s ease-in-out infinite alternate;
 }
 
-/* Keyframe Animations */
+.cyber-cat.cat-clean .cat-torso-group {
+  animation: catGentlePurr 2.8s ease-in-out infinite;
+}
+
+/* Light Theme High-Contrast Overrides */
+:root[data-theme="light"] .cyber-cat .cat-body,
+:root[data-theme="light"] .cyber-cat .cat-head {
+  fill: #1e293b;
+  stroke: #0f172a;
+}
+
+:root[data-theme="light"] .cyber-cat .cat-tail,
+:root[data-theme="light"] .cyber-cat .cat-ear-l,
+:root[data-theme="light"] .cyber-cat .cat-ear-r {
+  fill: #1e293b;
+  stroke: #0284c7;
+}
+
+:root[data-theme="light"] .cyber-cat .cat-paw-back,
+:root[data-theme="light"] .cyber-cat .cat-paw-front {
+  fill: #334155;
+  stroke: #0284c7;
+}
+
+:root[data-theme="light"] .cyber-cat .cat-whiskers,
+:root[data-theme="light"] .cyber-cat .cat-visor-frame {
+  stroke: #0284c7;
+}
+
+:root[data-theme="light"] .cyber-cat.cat-clean .cat-shield-body {
+  stroke: #059669;
+}
+
+/* GPU-Composited Keyframes ONLY (transform / opacity / stroke color) */
+@keyframes catBreath {
+  0%, 100% { transform: scaleY(1); }
+  50% { transform: scaleY(1.028); }
+}
+
+@keyframes catVisorIdlePulse {
+  0%, 100% { opacity: 0.2; }
+  50% { opacity: 0.55; }
+}
+
+@keyframes catVisorSweep {
+  0% { transform: translateX(-4px); }
+  100% { transform: translateX(17px); }
+}
+
+@keyframes catRingIdle {
+  from { transform: rotate(0deg) scale(0.98); }
+  to { transform: rotate(360deg) scale(1.02); }
+}
+
+@keyframes catRingScan {
+  0% { transform: rotate(0deg) scale(0.94); opacity: 0.65; }
+  50% { transform: rotate(180deg) scale(1.06); opacity: 1; }
+  100% { transform: rotate(360deg) scale(0.94); opacity: 0.65; }
+}
+
+@keyframes catHunterHead {
+  0% { transform: translateY(0px) rotate(-1deg); }
+  100% { transform: translateY(1.5px) rotate(1.5deg); }
+}
+
+@keyframes catThreatAuraPulse {
+  0% { transform: scale(0.82); opacity: 0.85; }
+  70% { transform: scale(1.18); opacity: 0.25; }
+  100% { transform: scale(1.26); opacity: 0; }
+}
+
 @keyframes catTailSway {
   0% { transform: rotate(-8deg); }
   50% { transform: rotate(14deg); }
@@ -177,7 +320,7 @@
 }
 
 @keyframes catTailAlert {
-  0% { transform: rotate(15deg); }
+  0% { transform: rotate(14deg); }
   100% { transform: rotate(28deg); }
 }
 
@@ -187,69 +330,67 @@
 }
 
 @keyframes catEyeDart {
-  0% { transform: translateX(-3px); }
-  50% { transform: translateX(3px); }
-  100% { transform: translateX(-3px); }
+  0% { transform: translateX(-2.5px); }
+  50% { transform: translateX(2.5px); }
+  100% { transform: translateX(-2.5px); }
 }
 
-@keyframes catEarTwitch {
-  0%, 80%, 100% { transform: rotate(0deg); }
-  85% { transform: rotate(-4deg); }
-  90% { transform: rotate(4deg); }
+@keyframes catIdleEarTwitch {
+  0%, 88%, 100% { transform: rotate(0deg); }
+  91% { transform: rotate(10deg); }
+  94% { transform: rotate(-3deg); }
+}
+
+@keyframes catEarAlertTwitch {
+  0%, 76%, 100% { transform: rotate(0deg); }
+  82% { transform: rotate(-6deg); }
+  88% { transform: rotate(7deg); }
 }
 
 @keyframes catAlertArch {
-  0% { transform: translateY(0); }
-  100% { transform: translateY(-4px) scaleY(1.05); }
+  0% { transform: translateY(0) scaleY(1); }
+  100% { transform: translateY(-2.5px) scaleY(1.05); }
 }
 
 @keyframes catAlertBadgePop {
   0% { transform: scale(0); opacity: 0; }
-  70% { transform: scale(1.25); opacity: 1; }
+  70% { transform: scale(1.22); opacity: 1; }
   100% { transform: scale(1); opacity: 1; }
 }
 
 @keyframes catGentlePurr {
   0% { transform: translateY(0); }
-  50% { transform: translateY(-2px); }
+  50% { transform: translateY(-1.5px); }
   100% { transform: translateY(0); }
 }
 
 @keyframes catShieldPulse {
-  0% { filter: drop-shadow(0 0 4px rgba(16, 185, 129, 0.4)); }
-  100% { filter: drop-shadow(0 0 10px rgba(16, 185, 129, 0.85)); }
-}
-
-@keyframes catTrot {
-  0% { transform: translateY(0); }
-  100% { transform: translateY(-3px); }
-}
-
-@keyframes catPawPush {
-  0% { transform: translateX(-1px); }
-  100% { transform: translateX(3px); }
-}
-
-@keyframes catCubeBob {
-  0% { transform: translateY(0) translateX(0); }
-  100% { transform: translateY(-2px) translateX(2px); }
+  0% { transform: scale(0.98); opacity: 0.85; }
+  100% { transform: scale(1.06); opacity: 1; }
 }
 
 @keyframes catPawSwat {
-  0% { transform: rotate(0) translateY(0); }
-  25% { transform: rotate(-35deg) translateY(-8px); }
-  50% { transform: rotate(45deg) translateY(4px) translateX(12px); }
-  80% { transform: rotate(20deg) translateY(2px) translateX(8px); }
-  100% { transform: rotate(0) translateY(0); }
+  0% { transform: rotate(0) translate(0, 0); }
+  25% { transform: rotate(-35deg) translate(-2px, -8px); }
+  55% { transform: rotate(42deg) translate(12px, 3px); }
+  100% { transform: rotate(0) translate(0, 0); }
 }
 
 @keyframes catCubeKnockout {
   0% { opacity: 1; transform: translate(0, 0) scale(1) rotate(0deg); }
-  35% { opacity: 1; transform: translate(14px, -12px) scale(1.15) rotate(45deg); }
-  100% { opacity: 0; transform: translate(45px, 25px) scale(0.15) rotate(180deg); }
+  35% { opacity: 1; transform: translate(12px, -11px) scale(1.12) rotate(45deg); }
+  100% { opacity: 0; transform: translate(32px, 14px) scale(0.15) rotate(180deg); }
 }
 
 @keyframes catVortexSpin {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cyber-cat,
+  .cyber-cat * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

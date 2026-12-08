@@ -160,47 +160,33 @@ def main() -> int:
             stderr=subprocess.DEVNULL,
         )
         try:
-            # 1. Overview, idle.
-            time.sleep(4.0)
-
-            # 2. System X-Ray scan, live radar.
+            # 1. Virus Rescue idle & scan.
+            time.sleep(2.5)
             page.locator("#nav-scan").click()
-            time.sleep(1.6)
+            time.sleep(1.0)
             page.locator("#xray-start-btn").click()
-            page.wait_for_timeout(9000)  # staged collector events
+            page.wait_for_timeout(4500)
 
-            # 3. Investigation Console: findings then coverage.
-            page.locator("#nav-results").click()
+            # 2. AI Agents Radar.
+            page.locator("#nav-agents").click()
+            page.wait_for_timeout(1200)
+            page.locator("#ar-scan-now").click()
             page.wait_for_timeout(3200)
-            page.locator("#lens-btn-coverage").click()
-            page.wait_for_timeout(2400)
-            page.locator("#lens-btn-ransom").click()
-            page.wait_for_timeout(2200)
 
-            # 4. Monitor workstation feed.
-            page.locator("#nav-eventlog").click()
-            page.wait_for_timeout(2400)
-
-            # 5. Move Bot: one-click C: -> D: (labelled mock data).
+            # 3. Storage & Move Bot flow (labelled mock data).
             page.locator("#nav-cleanup").click()
-            page.wait_for_timeout(600)
-            page.locator("#sw-tab-rescue").click()
-            page.wait_for_timeout(900)
-            page.locator("#sr-btn-move-bot").click()
-            page.wait_for_timeout(1800)
-            page.locator("#mb-cleanup-tick").check()
-            page.wait_for_timeout(900)
-            page.locator("#mb-confirm-go").click()
-            page.wait_for_timeout(6500)  # copy -> switch -> free -> done card
-            page.locator("#mb-done-finish").click()
-            page.wait_for_timeout(900)
-
-            # 6. Share result card preview.
-            page.locator("#nav-overview").click()
-            page.wait_for_timeout(700)
-            page.locator("#ov-share-btn").click()
-            page.wait_for_timeout(3200)
-            page.keyboard.press("Escape")
+            page.wait_for_timeout(1200)
+            page.locator("#sm-scan-now").click()
+            page.wait_for_timeout(3500)
+            move_btn = page.locator(".sm-btn-move").first
+            if move_btn.count() > 0:
+                move_btn.click()
+                page.wait_for_timeout(1500)
+                if page.locator("#mb-confirm-go").count() > 0:
+                    page.locator("#mb-confirm-go").click()
+                    page.wait_for_timeout(5500)
+                if page.locator("#mb-done-finish").count() > 0:
+                    page.locator("#mb-done-finish").click()
             page.wait_for_timeout(1200)
         finally:
             try:

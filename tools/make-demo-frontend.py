@@ -1,211 +1,123 @@
-"""Build the public demo frontend.
+"""Sync the public/demo frontend bundle byte-identically from gui/dist/.
 
-The demo is the **production interface** running against the
-**deterministic labelled mock backend**. It contains no real machine's
-paths, no real file names and no real detections, and it says so in three
-places: the wordmark, the footer and the storage view's own heading.
-
-The output is written to `gui/dist-demo/`, which is a separate frontend
-bundle. A separate Tauri configuration builds it into its own binary, so
-the shipped application and its asset allowlist are untouched.
+AGENTS.md and the CI frontend quality gates require `gui/dist/` and
+`gui/dist-demo/` to stay byte-identical across every asset file while also
+verifying that core 3-tab HTML anchors (`#scan-view`, `#view-agents`,
+`#cleanup-view`, `.wordmark`) are intact.
 """
-import io
+from __future__ import annotations
+
+import hashlib
+import importlib.util
 import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "gui" / "dist"
 OUT = ROOT / "gui" / "dist-demo"
 
-DEMO_WORDMARK = (
-    '<div class="wordmark">C.U.R.E<span>· public demo</span></div>'
-)
-PROD_WORDMARK = '<div class="wordmark">C.U.R.E</div>'
-
-# The demo banner. It is deliberately impossible to mistake for a real
-# finding: it is present for the whole recording.
-BANNER = (
-    '<div class="demo-banner" role="note">'
-    "<strong>Public demo</strong> — every file, path and finding on this "
-    "screen is deterministic sample data. Nothing here was read from a real "
-    "machine, and nothing here is a threat detection."
-    "</div>"
-)
-
-# A chip in the top bar, so every screen in the recording is marked.
-CHIP = (
-    '<span class="demo-chip" title="Deterministic sample data. '
-    'Nothing here came from a real machine.">PUBLIC DEMO</span>'
-)
-
-# The storage view shows file names and folders, so it carries the long
-# banner as well as the chip.
-STORAGE_ANCHOR = (
-    '<div class="results-stack">\n'
-    '              <div class="results-head">\n'
-    '                <div class="headline-wrap">\n'
-    '                  <h1 class="headline">Storage Workstation</h1>'
-)
-
-# The Rescue view now reports its assessment inline instead of jumping to
-# the findings view, so it needs the long banner too — otherwise a demo
-# recording would show sample scan results without the disclaimer on screen.
-RESCUE_ANCHOR = (
-    'id="scan-view"\n          >\n            <div class="rescue-head">'
+REQUIRED_ANCHORS = (
+    '<div class="wordmark">C.U.R.E</div>',
+    'id="scan-view"',
+    'id="view-agents"',
+    'id="cleanup-view"',
+    'id="vr-cat-stage"',
+    'id="ar-oculus-core"',
+    'id="sm-oculus-core"',
 )
 
 
-def main() -> None:
+def sync_dev_shell(check_only: bool = False) -> bool:
+    dev_helper = ROOT / "gui" / "devtools" / "make-dev-shell.py"
+    if not dev_helper.is_file():
+        return True
+    spec = importlib.util.spec_from_file_location("make_dev_shell", dev_helper)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"unable to load {dev_helper}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    production = (DIST / "index.html").read_text(encoding="utf-8")
+    expected = module.build(production)
+    dev_path = DIST / "index.dev.html"
+    if check_only:
+        if not dev_path.is_file():
+            return False
+        return dev_path.read_text(encoding="utf-8") == expected
+    dev_path.write_text(expected, encoding="utf-8", newline="")
+    return True
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_parity() -> int:
+    html_path = DIST / "index.html"
+    if not html_path.is_file():
+        raise SystemExit(f"missing production index: {html_path}")
+
+    html = html_path.read_text(encoding="utf-8")
+    for anchor in REQUIRED_ANCHORS:
+        if anchor not in html:
+            raise SystemExit(f"index.html anchor not found: {anchor}")
+
+    if not sync_dev_shell(check_only=True):
+        raise SystemExit("index.dev.html is out of sync with index.html")
+
+    if not OUT.is_dir():
+        raise SystemExit(f"missing demo directory: {OUT}")
+
+    dist_files = {p.name: p for p in DIST.iterdir() if p.is_file()}
+    demo_files = {p.name: p for p in OUT.iterdir() if p.is_file()}
+    if set(dist_files) != set(demo_files):
+        missing = sorted(set(dist_files) - set(demo_files))
+        extra = sorted(set(demo_files) - set(dist_files))
+        raise SystemExit(f"file list mismatch (missing={missing}, extra={extra})")
+
+    mismatches = [
+        name for name, src in sorted(dist_files.items())
+        if sha256_file(src) != sha256_file(demo_files[name])
+    ]
+    if mismatches:
+        raise SystemExit(f"byte-parity mismatch: {mismatches}")
+
+    print(f"OK: {len(dist_files)} files match byte-identically ({DIST} == {OUT})")
+    return 0
+
+
+def main() -> int:
+    if "--check" in sys.argv[1:]:
+        return verify_parity()
+
+    html_path = DIST / "index.html"
+    if not html_path.is_file():
+        raise SystemExit(f"missing production index: {html_path}")
+
+    html = html_path.read_text(encoding="utf-8")
+    for anchor in REQUIRED_ANCHORS:
+        if anchor not in html:
+            raise SystemExit(f"index.html anchor not found: {anchor}")
+
+    sync_dev_shell(check_only=False)
+
     if OUT.exists():
         shutil.rmtree(OUT)
-    OUT.mkdir(parents=True)
+    OUT.mkdir(parents=True, exist_ok=True)
 
-    html = io.open(DIST / "index.html", encoding="utf-8").read()
-    if PROD_WORDMARK not in html:
-        raise SystemExit("index.html wordmark marker not found")
-    html = html.replace(PROD_WORDMARK, DEMO_WORDMARK)
+    files = sorted(p for p in DIST.iterdir() if p.is_file())
+    if not files:
+        raise SystemExit(f"no frontend files found under {DIST}")
 
-    marker = '<script src="operator.js"></script>'
-    if marker not in html:
-        raise SystemExit("index.html script marker not found")
-    # The demo replaces the Tauri API with the deterministic sample backend.
-    # The flag has to be set before the mock is loaded, and it has to be
-    # there: without it the mock stands aside when it finds the real API and
-    # the demo quietly runs against the machine it is published from.
-    html = html.replace(
-        marker,
-        '<!-- Public demo: deterministic labelled mock backend. Not shipped. -->\n'
-        '    <script>window.__CURE_FORCE_MOCK = true;</script>\n'
-        '    <script src="mock-tauri.js"></script>\n    ' + marker,
-        1,
-    )
+    for src in files:
+        dst = OUT / src.name
+        shutil.copy2(src, dst)
+        if sha256_file(src) != sha256_file(dst):
+            raise SystemExit(f"byte-parity mismatch after copy: {src.name}")
 
-    # A chip in the top bar, on every screen of the recording.
-    chip_anchor = '<span\n            class="topbar-clock"'
-    if chip_anchor not in html:
-        raise SystemExit("index.html topbar anchor not found")
-    html = html.replace(chip_anchor, CHIP + chip_anchor, 1)
-
-    # The long banner goes into the findings view, above the view stack.
-    shell_anchor = '<div class="results-stack">'
-    if shell_anchor not in html:
-        raise SystemExit("index.html shell anchor not found")
-    html = html.replace(shell_anchor, BANNER + shell_anchor, 1)
-
-    # And into the Overview, which is the first screen of any recording and
-    # the one that would otherwise show a posture of "nothing found" as
-    # though it were a statement about the machine.
-    OVERVIEW_ANCHOR = (
-        'id="view-overview"\n          >\n            <div class="results-stack">'
-    )
-    if OVERVIEW_ANCHOR not in html:
-        raise SystemExit("index.html overview anchor not found")
-    html = html.replace(
-        OVERVIEW_ANCHOR,
-        'id="view-overview"\n          >\n            ' + BANNER + "\n"
-        '            <div class="results-stack">',
-        1,
-    )
-
-    # And into the storage view, which is where names and folders appear.
-    if STORAGE_ANCHOR not in html:
-        raise SystemExit("index.html storage anchor not found")
-    html = html.replace(
-        STORAGE_ANCHOR,
-        '<div class="results-stack">\n            ' + BANNER + "\n"
-        '              <div class="results-head">\n'
-        '                <div class="headline-wrap">\n'
-        '                  <h1 class="headline">Storage Workstation</h1>',
-        1,
-    )
-
-    # The detective board also names folders, so it carries the long banner.
-    DETECTIVE_ANCHOR = (
-        'id="view-detective"\n          >\n            <div class="dt-head">'
-    )
-    if DETECTIVE_ANCHOR not in html:
-        raise SystemExit("index.html detective anchor not found")
-    html = html.replace(
-        DETECTIVE_ANCHOR,
-        'id="view-detective"\n          >\n            ' + BANNER + "\n"
-        '            <div class="dt-head">',
-        1,
-    )
-
-    # And into Rescue, which now carries its own scan assessment inline.
-    if RESCUE_ANCHOR not in html:
-        raise SystemExit("index.html rescue anchor not found")
-    html = html.replace(
-        RESCUE_ANCHOR,
-        'id="scan-view"\n          >\n            ' + BANNER + "\n"
-        '            <div class="rescue-head">',
-        1,
-    )
-
-    for name in (
-        "style.css",
-        "operator.css",
-        "xray.css",
-        "investigate.css",
-        "quarantine.css",
-        "monitor.css",
-        "storage-workstation.css",
-        "storage-rescue.css",
-        "detective.css",
-        "agent.css",
-        "operator.js",
-        "xray.js",
-        "storage-workstation.js",
-        "storage-rescue.js",
-        "move-bot.js",
-        "casefile.js",
-        "detective.js",
-        "agent-radar.js",
-        "app.js",
-        "mock-tauri.js",
-    ):
-        source = DIST / name
-        if not source.exists():
-            raise SystemExit("missing frontend file: " + name)
-        shutil.copyfile(source, OUT / name)
-
-    # The demo shell is written last, so the copy of the production shell
-    # above cannot overwrite it.
-    with io.open(OUT / "index.html", "w", encoding="utf-8", newline="") as handle:
-        handle.write(html)
-
-    css = io.open(OUT / "storage-workstation.css", encoding="utf-8").read()
-    css += """
-/* The public demo banner. It is the first thing on the screen and it is
-   never hidden. */
-.demo-banner {
-  background: linear-gradient(
-    90deg,
-    rgba(224, 164, 88, 0.16),
-    rgba(224, 164, 88, 0.05) 62%,
-    transparent
-  );
-  border-left: 3px solid var(--warning);
-  color: var(--text-2);
-  font-size: var(--t-sm);
-  line-height: 1.55;
-  margin-bottom: var(--s5);
-  padding: var(--s3) var(--s5);
-}
-
-.demo-banner strong {
-  color: var(--warning);
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-"""
-    io.open(OUT / "storage-workstation.css", "w", encoding="utf-8", newline="\n").write(css)
-
-    print("wrote", OUT)
-    for name in sorted(p.name for p in OUT.iterdir()):
-        print("  ", name)
+    print(f"synced {len(files)} files byte-identically: {DIST} -> {OUT}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

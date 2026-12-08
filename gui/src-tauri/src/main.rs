@@ -45,6 +45,30 @@ fn declare_dpi_awareness() {
 #[cfg(not(windows))]
 fn declare_dpi_awareness() {}
 
+#[derive(Default)]
+struct ScanCacheState {
+    entries: Mutex<Vec<PersistenceEntry>>,
+    scanned_roots: Mutex<Vec<PathBuf>>,
+    cancel: Mutex<Option<Arc<AtomicBool>>>,
+    running: AtomicBool,
+}
+
+struct RunningGuard<'a>(&'a AtomicBool);
+impl Drop for RunningGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+struct ScanRequestDto {
+    mode: Option<String>,
+    custom_roots: Vec<String>,
+    include_hidden_dirs: Option<bool>,
+    scan_ads: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ProgressEvent {
     stage: String,
@@ -62,6 +86,12 @@ struct ScanSummary {
     /// clean bill of health when enumeration actually failed or skipped.
     source_states: Vec<cure_core::report::CoverageRow>,
     elevated: bool,
+    files_scanned: usize,
+    hidden_files_seen: usize,
+    ads_streams_seen: usize,
+    hidden_processes_detected: usize,
+    scan_mode: String,
+    cancelled: bool,
 }
 #[derive(Serialize)]
 struct ProcessFinding {
@@ -142,9 +172,6 @@ fn tasks_root() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(scanners::scheduled_tasks::default_tasks_root)
 }
-const SCAN_TARGET_TOTAL_MS: u64 = 500;
-const SCAN_MIN_PER_ITEM_MS: u64 = 0;
-const SCAN_MAX_PER_ITEM_MS: u64 = 25;
 // Live process enumeration lives in cure_core::process_scan// (shared with the CLI report) — pure scoring stays there too.// ---------------------------------------------------------------------------// Ransom-detection folder scanning (OS glue: read-only directory walks)// ---------------------------------------------------------------------------
 fn user_folder_candidates() -> Vec<PathBuf> {
     let mut folders = Vec::new();
@@ -203,269 +230,129 @@ struct RansomFoundEvent {
     detail: String,
 }
 
-fn read_head_bytes(p: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(p)?;
-    let mut buf = vec![0u8; max_bytes];
-    let n = file.read(&mut buf)?;
-    buf.truncate(n);
-    Ok(buf)
-}
+// File heuristic sweep now lives in `cure_core::scanners::file_sweep` (shared with CLI).
 
-fn run_heuristic_file_sweep(app: &AppHandle, scanned_count: &mut usize) -> Vec<ScoredEntry> {
-    let mut findings: Vec<ScoredEntry> = Vec::new();
-    let mut target_dirs: Vec<PathBuf> = Vec::new();
-
-    target_dirs.push(std::env::temp_dir());
-
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let local_temp = PathBuf::from(local).join("Temp");
-        if local_temp.exists() && !target_dirs.contains(&local_temp) {
-            target_dirs.push(local_temp);
-        }
+fn is_protected_os_or_program_root(file_path: &str) -> bool {
+    let norm = file_path.trim().replace('\\', "/").to_ascii_lowercase();
+    let clean = norm
+        .strip_prefix("//?/")
+        .unwrap_or(&norm)
+        .trim_end_matches('/');
+    if clean.is_empty() || (clean.len() <= 2 && clean.ends_with(':')) {
+        return true;
     }
 
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        let home_p = PathBuf::from(home);
-        let downloads = home_p.join("Downloads");
-        if downloads.exists() {
-            target_dirs.push(downloads);
-        }
-        let appdata_roaming = home_p.join("AppData").join("Roaming");
-        if appdata_roaming.exists() {
-            target_dirs.push(appdata_roaming);
-        }
-    }
-
-    for dir in target_dirs {
-        scan_heuristic_dir(app, &dir, 0, 1, scanned_count, &mut findings);
-    }
-
-    findings
-}
-
-fn scan_heuristic_dir(
-    app: &AppHandle,
-    dir: &Path,
-    current_depth: usize,
-    max_depth: usize,
-    scanned_count: &mut usize,
-    findings: &mut Vec<ScoredEntry>,
-) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let is_under_root = |root: &str| -> bool {
+        let r = root.trim().replace('\\', "/").to_ascii_lowercase();
+        let r = r.strip_prefix("//?/").unwrap_or(&r).trim_end_matches('/');
+        !r.is_empty() && (clean == r || clean.starts_with(&format!("{r}/")))
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let file_type = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => continue,
-        };
 
-        if file_type.is_dir() {
-            if current_depth < max_depth {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if !name.starts_with('.') && name != "node_modules" && name != "WindowsApps" {
-                    scan_heuristic_dir(
-                        app,
-                        &path,
-                        current_depth + 1,
-                        max_depth,
-                        scanned_count,
-                        findings,
-                    );
-                }
-            }
-            continue;
-        }
-
-        if !file_type.is_file() {
-            continue;
-        }
-
-        *scanned_count += 1;
-        let file_name = entry.file_name().to_string_lossy().to_string();
-
-        // Skip C.U.R.E system binaries and standard desktop.ini
-        if cure_core::risk::is_cure_binary_name(&file_name) {
-            continue;
-        }
-        if file_name.eq_ignore_ascii_case("desktop.ini")
-            && cure_core::scanners::startup::is_standard_desktop_ini(&path)
-        {
-            continue;
-        }
-
-        if (*scanned_count).is_multiple_of(5) {
-            let _ = app.emit(
-                "scan-progress",
-                serde_json::json!({
-                    "stage": "progress-counter",
-                    "count": *scanned_count,
-                    "message": format!("Inspecting {}", file_name)
-                }),
-            );
-        }
-
-        let _ = app.emit(
-            "scan-progress",
-            serde_json::json!({
-
-                "stage": "telemetry",
-
-                "collector": "[HEURISTICS]",
-
-                "path": path.to_string_lossy().to_string(),
-
-                "count": *scanned_count,
-
-            }),
-        );
-
-        // 1. Filename spoofing (double extensions / RTLO)
-        if let Some(reason) = cure_core::scanners::heuristics::check_filename_spoofing(&file_name) {
-            let p_entry = PersistenceEntry::new(
-                PersistenceSource::StartupFolder,
-                file_name.clone(),
-                path.to_string_lossy().to_string(),
-                dir.to_string_lossy().to_string(),
-            );
-            findings.push(ScoredEntry {
-                entry: p_entry,
-                score: 95,
-                risk: RiskLevel::HighRisk,
-                evidence: vec![cure_core::evidence::Evidence::observed(format!(
-                    "Double-extension / spoofed file: {reason}"
-                ))],
-                attack: cure_core::model::AttackInfo {
-                    id: "T1036.007".to_string(),
-                    name: "Heuristic Detection".to_string(),
-                },
-            });
-            continue;
-        }
-
-        // 2. System binary masquerading
-        if let Some(reason) =
-            cure_core::scanners::heuristics::check_system_masquerade(&file_name, &path)
-        {
-            let p_entry = PersistenceEntry::new(
-                PersistenceSource::StartupFolder,
-                file_name.clone(),
-                path.to_string_lossy().to_string(),
-                dir.to_string_lossy().to_string(),
-            );
-            findings.push(ScoredEntry {
-                entry: p_entry,
-                score: 95,
-                risk: RiskLevel::HighRisk,
-                evidence: vec![cure_core::evidence::Evidence::observed(format!(
-                    "System binary masquerading: {reason}"
-                ))],
-                attack: cure_core::model::AttackInfo {
-                    id: "T1036.005".to_string(),
-                    name: "Heuristic Detection".to_string(),
-                },
-            });
-            continue;
-        }
-
-        // 3. Script obfuscation / LOLBins (ps1, bat, cmd, vbs, hta, wsf)
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if cure_core::scanners::heuristics::SCRIPT_EXTENSIONS.contains(&ext.as_str()) {
-            let _ = app.emit(
-                "scan-progress",
-                serde_json::json!({
-                    "stage": "telemetry",
-                    "collector": "[LOLBINS]",
-                    "path": path.to_string_lossy().to_string(),
-                    "count": *scanned_count,
-                }),
-            );
-            if let Ok(bytes) = read_head_bytes(&path, 65536) {
-                let content = String::from_utf8_lossy(&bytes);
-                if let Some(details) =
-                    cure_core::scanners::heuristics::inspect_script_details(&content)
-                {
-                    let p_entry = PersistenceEntry::new(
-                        PersistenceSource::StartupFolder,
-                        file_name.clone(),
-                        path.to_string_lossy().to_string(),
-                        dir.to_string_lossy().to_string(),
-                    );
-                    let mut evidence = vec![cure_core::evidence::Evidence::observed(format!(
-                        "Obfuscated script dropper: {}",
-                        details.reason
-                    ))];
-                    if !details.matched_line.is_empty() {
-                        evidence.push(cure_core::evidence::Evidence::observed(format!(
-                            "Captured cradle: {}",
-                            details.matched_line
-                        )));
-                    }
-                    if let Some(decoded) = details.decoded_payload {
-                        evidence.push(cure_core::evidence::Evidence::observed(format!(
-                            "Decoded payload: {}",
-                            decoded
-                        )));
-                    }
-                    findings.push(ScoredEntry {
-                        entry: p_entry,
-                        score: 95,
-                        risk: RiskLevel::HighRisk,
-                        evidence,
-                        attack: cure_core::model::AttackInfo {
-                            id: "T1059".to_string(),
-                            name: "Heuristic Detection".to_string(),
-                        },
-                    });
-                }
-            }
-            continue;
-        }
-
-        // 4. High-entropy packed binaries in Temp/Startup
-        if ext == "exe" || ext == "dll" {
-            if let Ok(bytes) = read_head_bytes(&path, 262144) {
-                let entropy = cure_core::scanners::heuristics::compute_entropy(&bytes);
-                let _ = app.emit(
-                    "scan-progress",
-                    serde_json::json!({
-                        "stage": "telemetry",
-                        "collector": "[ENTROPY]",
-                        "path": path.to_string_lossy().to_string(),
-                        "entropy": entropy,
-                        "count": *scanned_count,
-                    }),
-                );
-                if entropy > 7.2 && bytes.len() >= 4096 {
-                    let sig = cure_core::signature::check_signature(&path);
-                    if sig != SignatureStatus::ValidSigned {
-                        let p_entry = PersistenceEntry::new(
-                            PersistenceSource::StartupFolder,
-                            file_name.clone(),
-                            path.to_string_lossy().to_string(),
-                            dir.to_string_lossy().to_string(),
-                        );
-                        findings.push(ScoredEntry {
-                            entry: p_entry,
-                            score: 90,
-                            risk: RiskLevel::HighRisk,
-                            evidence: vec![cure_core::evidence::Evidence::observed(format!(
-                                "High-entropy packed/encrypted binary (entropy: {:.2}): unsigned dropper payload",
-                                entropy
-                            ))],
-                            attack: cure_core::model::AttackInfo { id: "T1027.002".to_string(), name: "Heuristic Detection".to_string() },
-                        });
-                    }
-                }
+    for var in [
+        "SystemRoot",
+        "windir",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            if is_under_root(&val) {
+                return true;
             }
         }
     }
+
+    let bytes = clean.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        let after_drive = &clean[3..];
+        if after_drive == "windows"
+            || after_drive.starts_with("windows/")
+            || after_drive == "program files"
+            || after_drive.starts_with("program files/")
+            || after_drive == "program files (x86)"
+            || after_drive.starts_with("program files (x86)/")
+        {
+            return true;
+        }
+    }
+
+    clean.contains("/windows/system32") || clean.contains("/windows/syswow64")
+}
+
+fn validate_threat_delete_path(file_path: &str) -> Result<Option<PathBuf>, String> {
+    if file_path.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let path = PathBuf::from(file_path);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(
+            "Refused to delete path containing parent directory traversal (..)".to_string(),
+        );
+    }
+    if !path.is_absolute() {
+        return Err("Refused to delete relative file path".to_string());
+    }
+    if cure_core::risk::is_cure_binary_name(file_path) {
+        return Err("Refused to delete C.U.R.E system binary (self-protection)".to_string());
+    }
+    if is_protected_os_or_program_root(file_path) {
+        return Err("Refused to delete protected Windows or Program Files path".to_string());
+    }
+    if cure_core::quarantine::is_protected_system_file(&path) {
+        return Err("Refused to delete protected Windows system path".to_string());
+    }
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(md) => {
+            if cure_core::storage::fsx::is_reparse_point(&md) {
+                return Err("Refused to delete symlink or reparse point".to_string());
+            }
+            if !md.is_file() {
+                return Err("Refused to delete non-regular file or directory".to_string());
+            }
+            Ok(Some(path))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Cannot inspect target file: {e}")),
+    }
+}
+
+fn validate_threat_kill_pid(
+    pid: u32,
+    current_pid: u32,
+    live_proc: Option<&ProcessInfo>,
+    is_detected_agent: bool,
+) -> Result<bool, String> {
+    if pid <= 4 || pid == current_pid {
+        return Err(format!(
+            "Refused to terminate protected or self process PID {pid}"
+        ));
+    }
+    let Some(proc_info) = live_proc else {
+        return Ok(is_detected_agent);
+    };
+    if cure_core::risk::is_cure_binary_name(&proc_info.name)
+        || cure_core::operator::is_critical_system_process(pid, &proc_info.name)
+    {
+        return Err(format!(
+            "Refused to terminate protected process {} (PID {pid})",
+            proc_info.name
+        ));
+    }
+    if !proc_info.exe_path.is_empty()
+        && (cure_core::quarantine::is_protected_system_file(Path::new(&proc_info.exe_path))
+            || (!is_detected_agent && is_protected_os_or_program_root(&proc_info.exe_path)))
+    {
+        return Err(format!(
+            "Refused to terminate protected system/application process {} (PID {pid})",
+            proc_info.name
+        ));
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -475,60 +362,50 @@ async fn delete_threat_entry(
     pid: Option<u32>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        // 1. Terminate process if PID provided
+        // 1. Validate target file path before taking any destructive action
+        let verified_target = validate_threat_delete_path(&file_path)?;
+
+        // 2. Validate & terminate process if PID provided
         if let Some(p) = pid {
-            if p > 4 {
+            let current_pid = std::process::id();
+            let live_procs = cure_core::process_scan::enumerate_processes();
+            let live_proc = live_procs.iter().find(|proc_item| proc_item.pid == p);
+            let is_detected_agent = cure_core::agent::detection::enumerate_agent_processes()
+                .iter()
+                .any(|a| a.pid == p);
+            if validate_threat_kill_pid(p, current_pid, live_proc, is_detected_agent)? {
                 let _ = kill_process_by_pid(p);
             }
         }
 
-        // 2. Permanently delete file from disk
-        if !file_path.trim().is_empty() {
-            let path = PathBuf::from(&file_path);
-            if path.exists() {
-                if cure_core::risk::is_cure_binary_name(&file_path) {
-                    return Err(
-                        "Refused to delete C.U.R.E system binary (self-protection)".to_string()
-                    );
-                }
-                let lower = file_path.to_ascii_lowercase();
-                if lower.contains("windows\\system32")
-                    || lower.contains("windows\\syswow64")
-                    || lower == "c:\\windows"
-                    || lower == "c:\\"
-                {
-                    return Err("Refused to delete protected Windows system path".to_string());
-                }
+        // 3. Permanently delete verified regular file from disk
+        if let Some(path) = verified_target {
+            // Clear read-only permissions if needed
+            if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+                let mut perms = metadata.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&path, perms);
+            }
 
-                // Clear read-only permissions if needed
-                if let Ok(metadata) = std::fs::metadata(&path) {
-                    let mut perms = metadata.permissions();
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    perms.set_readonly(false);
-                    let _ = std::fs::set_permissions(&path, perms);
-                }
-
-                let mut deleted = false;
-                let mut last_err = String::new();
-                for attempt in 0..5 {
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => {
-                            deleted = true;
-                            break;
-                        }
-                        Err(e) => {
-                            last_err = e.to_string();
-                            std::thread::sleep(std::time::Duration::from_millis(
-                                60 * (attempt + 1),
-                            ));
-                        }
+            let mut deleted = false;
+            let mut last_err = String::new();
+            for attempt in 0..5 {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        deleted = true;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                        std::thread::sleep(std::time::Duration::from_millis(60 * (attempt + 1)));
                     }
                 }
-                if !deleted {
-                    return Err(format!(
-                        "File is locked by an external process or active antivirus: {last_err}"
-                    ));
-                }
+            }
+            if !deleted {
+                return Err(format!(
+                    "File is locked by an external process or active antivirus: {last_err}"
+                ));
             }
         }
 
@@ -560,10 +437,49 @@ async fn spawn_test_stealth_threat() -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
+async fn run_auto_scan(
+    app: AppHandle,
+    scan_state: State<'_, ScanCacheState>,
+    options: Option<ScanRequestDto>,
+) -> Result<ScanSummary, String> {
+    if scan_state
+        .running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("A security scan is already running.".to_string());
+    }
+    let _running_guard = RunningGuard(&scan_state.running);
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = scan_state.cancel.lock() {
+        *slot = Some(Arc::clone(&cancel_flag));
+    }
+
+    let req = options.unwrap_or_default();
+    let sweep_mode = scanners::file_sweep::SweepMode::parse(req.mode.as_deref().unwrap_or("quick"));
+    let custom_roots: Vec<PathBuf> = req
+        .custom_roots
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    let effective_mode = if !custom_roots.is_empty() {
+        scanners::file_sweep::SweepMode::Custom
+    } else {
+        sweep_mode
+    };
+    let mode_label = match effective_mode {
+        scanners::file_sweep::SweepMode::Quick => "quick",
+        scanners::file_sweep::SweepMode::Deep => "deep",
+        scanners::file_sweep::SweepMode::Custom => "custom",
+    }
+    .to_string();
+
     let mut scanned_count: usize = 0;
     let data_dir = resolve_data_dir();
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data dir: {e}"))?;
+    let sig_cache_path = data_dir.join("sig-cache.json");
+    let _ = cure_core::signature::load_signature_cache(&sig_cache_path);
     let _ = app.emit(
         "scan-progress",
         serde_json::json!({
@@ -905,8 +821,6 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
         }
     }
     emit_stage(&app, "item-scan", "Inspecting each persistence entry");
-    let per_item_ms = (SCAN_TARGET_TOTAL_MS / std::cmp::max(count, 1) as u64)
-        .clamp(SCAN_MIN_PER_ITEM_MS, SCAN_MAX_PER_ITEM_MS);
     let high_risk_cleaned = Vec::new();
     let mut suspicious_for_review = Vec::new();
     let mut safe = 0usize;
@@ -924,28 +838,24 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
                 score: s.score,
             },
         );
-        let _ = app.emit(
-            "scan-progress",
-            serde_json::json!({
-                "stage": "progress-counter",
-                "count": current_count,
-                "message": format!("Inspecting {}", s.entry.name)
-            }),
-        );
-        let _ = app.emit(
-            "scan-progress",
-            serde_json::json!({
-
-                "stage": "telemetry",
-
-                "collector": "[PERSISTENCE]",
-
-                "path": format!("Auditing {}", s.entry.location),
-
-            }),
-        );
-
-        tokio::time::sleep(std::time::Duration::from_millis(per_item_ms)).await;
+        if idx.is_multiple_of(8) || idx + 1 == scored.len() {
+            let _ = app.emit(
+                "scan-progress",
+                serde_json::json!({
+                    "stage": "progress-counter",
+                    "count": current_count,
+                    "message": format!("Inspecting {}", s.entry.name)
+                }),
+            );
+            let _ = app.emit(
+                "scan-progress",
+                serde_json::json!({
+                    "stage": "telemetry",
+                    "collector": "[PERSISTENCE]",
+                    "path": format!("Auditing {}", s.entry.location),
+                }),
+            );
+        }
         // NO automatic remediation here: even HighRisk findings only land in
         // the review queue. Relocation happens exclusively through the
         // explicit per-item confirmation path (`quarantine_entry`), which
@@ -985,10 +895,10 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
             "process-scan",
             format!("Checking {} running processes", processes.len()),
         );
-        // Scoring hits the disk (WinVerifyTrust + SHA-256 per exe), so run it
-        // in blocking batches and surface progress between them — otherwise a
-        // few hundred processes freeze the UI with no feedback for minutes.
-        const BATCH: usize = 24;
+        // Scoring hits the disk (WinVerifyTrust + SHA-256 per exe). Verify unique
+        // paths in parallel per batch so duplicate worker processes (e.g. Edge/Node)
+        // never serialize 200+ redundant WinTrust lookups.
+        const BATCH: usize = 48;
         let mut scored_procs: Vec<(ProcessInfo, ProcessScore)> = Vec::new();
         for chunk in processes.chunks(BATCH) {
             if let Some(first_p) = chunk.first() {
@@ -1015,6 +925,29 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
                 ),
             );
             let batch = tokio::task::spawn_blocking(move || {
+                let mut unique_paths: Vec<String> = chunk
+                    .iter()
+                    .filter(|p| !p.exe_path.is_empty())
+                    .map(|p| p.exe_path.clone())
+                    .collect();
+                unique_paths.sort();
+                unique_paths.dedup();
+
+                let path_idx = std::sync::atomic::AtomicUsize::new(0);
+                let workers = 4usize.min(unique_paths.len().max(1));
+                std::thread::scope(|s| {
+                    for _ in 0..workers {
+                        s.spawn(|| loop {
+                            let i = path_idx.fetch_add(1, Ordering::Relaxed);
+                            if i >= unique_paths.len() {
+                                break;
+                            }
+                            let exe = std::path::Path::new(&unique_paths[i]);
+                            let _ = cure_core::signature::check_signature(exe);
+                        });
+                    }
+                });
+
                 chunk
                     .into_iter()
                     .map(|p| {
@@ -1067,6 +1000,54 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
             format!("{} enumerated", processes.len()),
         ),
     );
+    #[cfg(windows)]
+    let hidden_processes_detected = {
+        let hidden_procs = tokio::task::spawn_blocking(move || {
+            let win32_before: std::collections::HashSet<u32> = process_scan::enumerate_processes()
+                .into_iter()
+                .map(|p| p.pid)
+                .collect();
+            let candidates = scanners::ntnative::detect_hidden_kernel_processes(&win32_before);
+            if candidates.is_empty() {
+                return Vec::new();
+            }
+            let win32_after: std::collections::HashSet<u32> = process_scan::enumerate_processes()
+                .into_iter()
+                .map(|p| p.pid)
+                .collect();
+            candidates
+                .into_iter()
+                .filter(|hp| !win32_after.contains(&hp.pid))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        let hidden_count = hidden_procs.len();
+        for hp in hidden_procs {
+            process_findings.push(ProcessFinding {
+                name: hp.name.clone(),
+                pid: hp.pid,
+                exe_path: format!("Kernel EPROCESS PID {} (hidden from Win32 Toolhelp)", hp.pid),
+                score: 95,
+                risk: "HighRisk".to_string(),
+                evidence: vec![cure_core::evidence::Evidence::observed(format!(
+                    "Process PID {} ({}) appeared in two NtQuerySystemInformation kernel reads yet was absent from Win32 CreateToolhelp32Snapshot",
+                    hp.pid, hp.name
+                ))],
+            });
+        }
+        record_source_state(
+            &app,
+            &mut source_states,
+            cure_core::report::CoverageRow::checked(
+                "Kernel vs Win32 PID cross-check",
+                format!("{} hidden PID(s)", hidden_count),
+            ),
+        );
+        hidden_count
+    };
+    #[cfg(not(windows))]
+    let hidden_processes_detected = 0usize;
     #[cfg(not(windows))]
     source_states.push(cure_core::report::CoverageRow::unavailable(
         "Running processes",
@@ -1169,11 +1150,116 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
     emit_stage(
         &app,
         "heuristic-sweep",
-        "Heuristic sweep: inspecting %TEMP%, droppers & stealth scripts",
+        format!(
+            "Deep heuristic sweep ({}): scanning files, dot-folders, hidden flags & ADS",
+            mode_label
+        ),
     );
-    let heuristic_threats = run_heuristic_file_sweep(&app, &mut scanned_count);
-    for h in heuristic_threats {
-        suspicious_for_review.push(h);
+    let mut sweep_opts = scanners::file_sweep::SweepOptions::for_mode(effective_mode);
+    sweep_opts.custom_roots = custom_roots;
+    sweep_opts.include_hidden_dirs = req.include_hidden_dirs.unwrap_or(true);
+    sweep_opts.scan_ads = req.scan_ads.unwrap_or(true);
+    sweep_opts.rules_dir = Some(data_dir.join("rules"));
+
+    let sweep_app = app.clone();
+    let sweep_cancel = Arc::clone(&cancel_flag);
+    let sweep_base = scanned_count;
+    let sweep_report = tokio::task::spawn_blocking(move || {
+        scanners::file_sweep::run_sweep(&sweep_opts, &sweep_cancel, |prog| {
+            let total_so_far = sweep_base + prog.files_scanned;
+            let _ = sweep_app.emit(
+                "scan-progress",
+                serde_json::json!({
+                    "stage": "progress-counter",
+                    "count": total_so_far,
+                    "message": format!(
+                        "Inspecting {} files ({} hidden · {} ADS)",
+                        prog.files_scanned,
+                        prog.hidden_files_seen,
+                        prog.ads_streams_seen
+                    ),
+                }),
+            );
+            let mut telem = serde_json::json!({
+                "stage": "telemetry",
+                "collector": prog.collector,
+                "path": prog.current_path,
+                "count": total_so_far,
+            });
+            if let Some(ent) = prog.entropy {
+                telem["entropy"] = serde_json::json!(ent);
+            }
+            let _ = sweep_app.emit("scan-progress", telem);
+        })
+    })
+    .await
+    .map_err(|e| format!("file sweep task failed: {e}"))?;
+
+    scanned_count += sweep_report.files_scanned;
+    for h in &sweep_report.findings {
+        entries.push(h.entry.clone());
+        suspicious_for_review.push(h.clone());
+    }
+
+    let sweep_cov_row = if sweep_report.cancelled {
+        cure_core::report::CoverageRow {
+            area: "Deep & Hidden Files".to_string(),
+            state: cure_core::report::CoverageState::Partial {
+                skipped: sweep_report.permission_denied_dirs,
+            },
+            detail: format!(
+                "Cancelled after {} files ({} hidden, {} ADS)",
+                sweep_report.files_scanned,
+                sweep_report.hidden_files_seen,
+                sweep_report.ads_streams_seen
+            ),
+        }
+    } else if sweep_report.permission_denied_dirs > 0 || sweep_report.truncated_reason.is_some() {
+        let mut notes = Vec::new();
+        if sweep_report.permission_denied_dirs > 0 {
+            notes.push(format!(
+                "{} denied dirs",
+                sweep_report.permission_denied_dirs
+            ));
+        }
+        if let Some(ref tr) = sweep_report.truncated_reason {
+            notes.push(tr.clone());
+        }
+        cure_core::report::CoverageRow {
+            area: "Deep & Hidden Files".to_string(),
+            state: cure_core::report::CoverageState::Partial {
+                skipped: sweep_report.permission_denied_dirs,
+            },
+            detail: format!(
+                "{} files ({} hidden, {} ADS) · {}",
+                sweep_report.files_scanned,
+                sweep_report.hidden_files_seen,
+                sweep_report.ads_streams_seen,
+                notes.join(", ")
+            ),
+        }
+    } else {
+        cure_core::report::CoverageRow::checked(
+            "Deep & Hidden Files",
+            format!(
+                "{} files ({} hidden, {} ADS) across {} dirs",
+                sweep_report.files_scanned,
+                sweep_report.hidden_files_seen,
+                sweep_report.ads_streams_seen,
+                sweep_report.dirs_scanned
+            ),
+        )
+    };
+    record_source_state(&app, &mut source_states, sweep_cov_row);
+
+    if let Ok(mut cached_entries) = scan_state.entries.lock() {
+        *cached_entries = entries.clone();
+    }
+    if let Ok(mut cached_roots) = scan_state.scanned_roots.lock() {
+        *cached_roots = sweep_report.scanned_roots.clone();
+    }
+    if let Ok(mut slot) = scan_state.cancel.lock() {
+        *slot = None;
     }
 
     let _ = app.emit(
@@ -1203,6 +1289,7 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
     );
 
     emit_stage(&app, "done", "Saving baseline");
+    let _ = cure_core::signature::save_signature_cache(&sig_cache_path);
     baseline::save_baseline(&data_dir.join("baseline.json"), &entries)
         .map_err(|e| format!("cannot write baseline: {e}"))?;
     let total = scanned_count;
@@ -1214,7 +1301,7 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
         serde_json::json!({
             "stage": "progress-counter",
             "count": total,
-            "message": "Scan complete"
+            "message": if sweep_report.cancelled { "Scan cancelled" } else { "Scan complete" }
         }),
     );
     Ok(ScanSummary {
@@ -1226,6 +1313,12 @@ async fn run_auto_scan(app: AppHandle) -> Result<ScanSummary, String> {
         ransom_findings,
         source_states,
         elevated: cure_core::elevation::is_elevated(),
+        files_scanned: sweep_report.files_scanned,
+        hidden_files_seen: sweep_report.hidden_files_seen,
+        ads_streams_seen: sweep_report.ads_streams_seen,
+        hidden_processes_detected,
+        scan_mode: mode_label,
+        cancelled: sweep_report.cancelled,
     })
 }
 /// Coverage row for the scan summary. Non-OK states surface the scanner's/// own reason so a failed check never renders as a clean zero./// Thin wrappers over `cure_core::report::source_state_row` (shared with/// the CLI report so both surfaces stay consistent).
@@ -1285,26 +1378,82 @@ fn wmi_state_row(wmi_report: &scanners::wmi::WmiScanReport) -> cure_core::report
         format!("{} entries", wmi_report.entries.len()),
     )
 }
-fn find_current_entry(id: &str) -> Option<PersistenceEntry> {
+fn find_current_entry(id: &str, scan_cache: Option<&ScanCacheState>) -> Option<PersistenceEntry> {
     if let Some(entry) = scanners::collect_all(&startup_root(), &tasks_root())
         .into_iter()
         .find(|entry| entry.id == id)
     {
         return Some(entry);
     }
-    scanners::collect_services()
+    if let Some(entry) = scanners::collect_services()
         .into_iter()
         .map(|record| record.entry)
         .find(|entry| entry.id == id)
+    {
+        return Some(entry);
+    }
+    if let Some(cache) = scan_cache {
+        if let Ok(entries) = cache.entries.lock() {
+            if let Some(found) = entries
+                .iter()
+                .find(|entry| entry.id == id && entry.source == PersistenceSource::FileHeuristic)
+            {
+                // Verify on live disk before trusting cached heuristic entry.
+                if Path::new(&found.location).is_file() {
+                    return Some(found.clone());
+                }
+            }
+        }
+    }
+    None
 }
+
+#[derive(Serialize)]
+struct QuarantineBatchResult {
+    quarantined: Vec<String>,
+    manual_review_skipped: Vec<String>,
+    errors: Vec<String>,
+}
+
 #[tauri::command]
-async fn quarantine_entry(id: String, _name: String, _command: String) -> Result<String, String> {
+fn cancel_auto_scan(scan_state: State<'_, ScanCacheState>) -> Result<(), String> {
+    if let Ok(slot) = scan_state.cancel.lock() {
+        if let Some(flag) = slot.as_ref() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn pick_scan_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    pick_native_folder(
+        initial_dir,
+        "Select Folder or Drive to Scan for Hidden Threats",
+    )
+    .await
+}
+
+#[tauri::command]
+async fn quarantine_entry(
+    id: String,
+    _name: String,
+    _command: String,
+    scan_state: State<'_, ScanCacheState>,
+) -> Result<String, String> {
+    let cached = scan_state
+        .entries
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     tokio::task::spawn_blocking(move || {
         let data_dir = resolve_data_dir();
-        // Strict: only entries present in a fresh scan may be quarantined. Never
-        // construct an entry from frontend-supplied paths — the webview must not
-        // be able to turn this command into a move-any-file primitive.
-        let Some(entry) = find_current_entry(&id) else {
+        let temp_cache = ScanCacheState {
+            entries: Mutex::new(cached),
+            ..Default::default()
+        };
+        // Strict: only entries present in a fresh scan or verified cached heuristic scan may be quarantined.
+        let Some(entry) = find_current_entry(&id, Some(&temp_cache)) else {
             return Err(
                 "entry is no longer present in the latest scan (already quarantined or removed?) — rescan to refresh"
                     .to_string(),
@@ -1332,13 +1481,88 @@ async fn quarantine_entry(id: String, _name: String, _command: String) -> Result
     .await
     .map_err(|e| e.to_string())?
 }
+
 #[tauri::command]
-async fn undo_entry(id: String) -> Result<(), String> {
+async fn quarantine_all_threats(
+    ids: Vec<String>,
+    scan_state: State<'_, ScanCacheState>,
+) -> Result<QuarantineBatchResult, String> {
+    let cached = scan_state
+        .entries
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        // Scoped restore (see cli cmd_undo): only under the scanned roots. The
-        // machine-wide Startup folder is always scanned, so always in scope.
+        let data_dir = resolve_data_dir();
+        let temp_cache = ScanCacheState {
+            entries: Mutex::new(cached),
+            ..Default::default()
+        };
+        let mut out = QuarantineBatchResult {
+            quarantined: Vec::new(),
+            manual_review_skipped: Vec::new(),
+            errors: Vec::new(),
+        };
+        for id in ids {
+            if id.starts_with("proc-") {
+                out.manual_review_skipped.push(id);
+                continue;
+            }
+            let Some(entry) = find_current_entry(&id, Some(&temp_cache)) else {
+                out.errors
+                    .push(format!("{id}: entry not found in current scan"));
+                continue;
+            };
+            if !entry.source.is_file_backed() {
+                out.manual_review_skipped.push(entry.name);
+                continue;
+            }
+            match quarantine::quarantine_file(&data_dir, &entry) {
+                Ok(_) => out.quarantined.push(id),
+                Err(e) => out.errors.push(format!("{}: {e}", entry.name)),
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_quarantined_entry(id: String, confirm_phrase: String) -> Result<String, String> {
+    if confirm_phrase.trim() != "DELETE" {
+        return Err(
+            "Confirmation phrase mismatch: type DELETE to permanently purge from quarantine."
+                .to_string(),
+        );
+    }
+    tokio::task::spawn_blocking(move || {
+        let deleted =
+            quarantine::delete_quarantined(&resolve_data_dir(), &id).map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Permanently purged {} from quarantine",
+            deleted.name
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn undo_entry(id: String, scan_state: State<'_, ScanCacheState>) -> Result<(), String> {
+    let extra_roots = scan_state
+        .scanned_roots
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        // Scoped restore: startup/tasks roots plus verified drop-zone and session-scanned roots.
         let mut roots = vec![startup_root(), tasks_root()];
         roots.extend(scanners::startup::default_common_startup_root());
+        roots.extend(scanners::file_sweep::default_roots(
+            scanners::file_sweep::SweepMode::Deep,
+        ));
+        roots.extend(extra_roots);
         quarantine::undo_scoped(&resolve_data_dir(), &id, Some(&roots))
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -1386,9 +1610,21 @@ async fn list_quarantine() -> Result<Vec<QuarantineRecordDto>, String> {
 }
 /// Forensic details for one finding (shortcut resolution, task metadata,/// publisher/signature) — strictly read-only enrichment for display./// The id must come from a fresh scan; unknown ids are rejected, so the/// webview cannot turn this into an arbitrary-path inspection oracle.
 #[tauri::command]
-async fn entry_details(id: String) -> Result<cure_core::entry_details::EntryDetails, String> {
+async fn entry_details(
+    id: String,
+    scan_state: State<'_, ScanCacheState>,
+) -> Result<cure_core::entry_details::EntryDetails, String> {
+    let cached = scan_state
+        .entries
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        let Some(entry) = find_current_entry(&id) else {
+        let temp_cache = ScanCacheState {
+            entries: Mutex::new(cached),
+            ..Default::default()
+        };
+        let Some(entry) = find_current_entry(&id, Some(&temp_cache)) else {
             return Err(
                 "entry is no longer present in the latest scan — rescan to refresh".to_string(),
             );
@@ -1398,10 +1634,10 @@ async fn entry_details(id: String) -> Result<cure_core::entry_details::EntryDeta
     .await
     .map_err(|e| e.to_string())?
 }
-/// Reveal a finding's file in Explorer (selects it, opens nothing)./// Strict id-based lookup like `entry_details`; registry/service/WMI and/// other non-file locations are refused. Direct argv to explorer — no/// shell parsing, so spaces and metacharacters in paths are inert.
+/// Reveal a finding's file in Explorer (selects it, opens nothing).
 #[tauri::command]
-fn reveal_location(id: String) -> Result<String, String> {
-    let Some(entry) = find_current_entry(&id) else {
+fn reveal_location(id: String, scan_state: State<'_, ScanCacheState>) -> Result<String, String> {
+    let Some(entry) = find_current_entry(&id, Some(&scan_state)) else {
         return Err(
             "entry is no longer present in the latest scan — rescan to refresh".to_string(),
         );
@@ -1436,6 +1672,8 @@ async fn export_report(format: String, redact: bool) -> Result<String, String> {
     }
     let data_dir = resolve_data_dir();
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data dir: {e}"))?;
+    let sig_cache_path = data_dir.join("sig-cache.json");
+    let _ = cure_core::signature::load_signature_cache(&sig_cache_path);
     let mut entries: Vec<PersistenceEntry> = Vec::new();
     let mut coverage: Vec<CoverageRow> = Vec::new();
     #[cfg(windows)]
@@ -1737,6 +1975,8 @@ async fn export_incident_report(
     }
     let data_dir = resolve_data_dir();
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create data dir: {e}"))?;
+    let sig_cache_path = data_dir.join("sig-cache.json");
+    let _ = cure_core::signature::load_signature_cache(&sig_cache_path);
     // Fresh persistence scoring so the export's findings stand on their own.
     let mut entries: Vec<PersistenceEntry> = Vec::new();
     #[cfg(windows)]
@@ -2179,6 +2419,10 @@ struct StorageCoverageDto {
     /// is the policy working.
     skipped_links: Vec<CleanupFailureDto>,
     roots: Vec<StorageRootDto>,
+    hidden_files_seen: u64,
+    system_files_seen: u64,
+    scan_engine_mode: String,
+    mft_usn_entries: Option<u64>,
 }
 #[derive(Serialize)]
 struct StorageHeadlineDto {
@@ -2291,9 +2535,11 @@ async fn storage_validate_root(path: String) -> Result<StorageRootOptionDto, Str
     .map_err(|e| e.to_string())?
 }
 
-/// Open a native Windows folder picker for selecting destination directory on target volume.
-#[tauri::command]
-async fn storage_pick_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
+async fn pick_native_folder(
+    initial_dir: Option<String>,
+    description: &str,
+) -> Result<Option<String>, String> {
+    let desc = description.to_string();
     tokio::task::spawn_blocking(move || {
         #[cfg(windows)]
         {
@@ -2301,8 +2547,9 @@ async fn storage_pick_folder(initial_dir: Option<String>) -> Result<Option<Strin
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             let default_path = initial_dir.unwrap_or_else(|| "D:\\".into());
             let script = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.SelectedPath = '{}'; $f.Description = 'Select Destination Folder for Relocation'; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $f.SelectedPath }}",
-                default_path.replace('\'', "''")
+                "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.SelectedPath = '{}'; $f.Description = '{}'; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $f.SelectedPath }}",
+                default_path.replace('\'', "''"),
+                desc.replace('\'', "''")
             );
             let output = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -2318,12 +2565,18 @@ async fn storage_pick_folder(initial_dir: Option<String>) -> Result<Option<Strin
         }
         #[cfg(not(windows))]
         {
-            let _ = initial_dir;
+            let _ = (initial_dir, desc);
             Ok(None)
         }
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Open a native Windows folder picker for selecting destination directory on target volume.
+#[tauri::command]
+async fn storage_pick_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    pick_native_folder(initial_dir, "Select Destination Folder for Relocation").await
 }
 
 /// Assess drive pressure and discover safe relocation candidates.
@@ -2803,9 +3056,59 @@ fn operator_agent_end_process(
     )
 }
 
+fn is_safe_agent_stop_target(
+    pid: u32,
+    current_pid: u32,
+    live_name: Option<&str>,
+    detected_agent_name: Option<&str>,
+) -> bool {
+    if pid <= 4 || pid == current_pid {
+        return false;
+    }
+    let Some(agent_name) = detected_agent_name else {
+        return false;
+    };
+    if cure_core::risk::is_cure_binary_name(agent_name)
+        || cure_core::operator::is_critical_system_process(pid, agent_name)
+    {
+        return false;
+    }
+    if let Some(name) = live_name {
+        if cure_core::risk::is_cure_binary_name(name)
+            || cure_core::operator::is_critical_system_process(pid, name)
+        {
+            return false;
+        }
+        let norm_live = name
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase();
+        let norm_agent = agent_name
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(agent_name)
+            .to_ascii_lowercase();
+        if norm_live != norm_agent {
+            return false;
+        }
+    }
+    true
+}
+
 /// Stop a list of agent PIDs requested by the operator from AI Agent Scanner.
 #[tauri::command]
-async fn stop_agent_pids(pids: Vec<u32>) -> Result<usize, String> {
+async fn stop_agent_pids(
+    pids: Vec<u32>,
+    confirmed: Option<bool>,
+    confirmation_tokens: Option<Vec<String>>,
+) -> Result<usize, String> {
+    if confirmed != Some(true) {
+        return Err(
+            "Explicit operator confirmation is required before terminating agent processes."
+                .to_string(),
+        );
+    }
     tokio::task::spawn_blocking(move || {
         let current_pid = std::process::id();
         let live_procs: std::collections::HashMap<u32, String> =
@@ -2813,17 +3116,41 @@ async fn stop_agent_pids(pids: Vec<u32>) -> Result<usize, String> {
                 .into_iter()
                 .map(|p| (p.pid, p.name))
                 .collect();
+        let detected_agents: std::collections::HashMap<
+            u32,
+            cure_core::agent::detection::DetectedAgentProcess,
+        > = cure_core::agent::detection::enumerate_agent_processes()
+            .into_iter()
+            .map(|p| (p.pid, p))
+            .collect();
         let mut stopped = 0;
-        for pid in pids {
-            if pid <= 4 || pid == current_pid {
+        for (idx, pid) in pids.into_iter().enumerate() {
+            let live_name = live_procs.get(&pid).map(String::as_str);
+            let agent = detected_agents.get(&pid);
+            let agent_name = agent.map(|a| a.name.as_str());
+            if !is_safe_agent_stop_target(pid, current_pid, live_name, agent_name) {
                 continue;
             }
-            if let Some(name) = live_procs.get(&pid) {
-                if cure_core::risk::is_cure_binary_name(name) {
-                    continue;
-                }
+            let Some(live_agent) = agent else {
+                continue;
+            };
+            let expected_token = format!("END_{pid}");
+            let token = confirmation_tokens
+                .as_ref()
+                .and_then(|v| v.get(idx))
+                .map(String::as_str)
+                .unwrap_or(&expected_token);
+            if token != expected_token {
+                continue;
             }
-            if kill_process_by_pid(pid).is_ok() {
+            if cure_core::agent::end_agent_process_single(
+                pid,
+                &live_agent.name,
+                live_agent.started_unix,
+                token,
+            )
+            .is_ok_and(|receipt| receipt.verified_stopped)
+            {
                 stopped += 1;
             }
         }
@@ -3119,6 +3446,10 @@ fn storage_scan_dto(scan: &storage::StorageScan) -> StorageScanDto {
                     incomplete: r.incomplete,
                 })
                 .collect(),
+            hidden_files_seen: coverage.hidden_files_seen,
+            system_files_seen: coverage.system_files_seen,
+            scan_engine_mode: coverage.scan_engine_mode.clone(),
+            mft_usn_entries: coverage.mft_usn_entries,
         },
         duplicate_coverage: scan.duplicate_coverage.clone(),
         /* The measured set can be hundreds of thousands of files. Sending
@@ -4056,7 +4387,11 @@ fn main() {
             query_kernel_processes,
             query_mft_geometry,
             run_auto_scan,
+            cancel_auto_scan,
+            pick_scan_folder,
             delete_threat_entry,
+            quarantine_all_threats,
+            delete_quarantined_entry,
             spawn_test_stealth_threat,
             list_overlay_candidates,
             close_overlay_window,
@@ -4123,6 +4458,7 @@ fn main() {
     builder
         .manage(CanaryState::new())
         .manage(StorageState::default())
+        .manage(ScanCacheState::default())
         .manage(AgentState {
             last_session: Mutex::new(recover_last_session()),
             ..AgentState::default()
@@ -4975,6 +5311,7 @@ struct AgentRadarDto {
     monitoring: Option<agent::FlightSession>,
     windows: Option<agent::WindowsChanges>,
     notes: Vec<String>,
+    inventory: agent::AgentInventoryReport,
 }
 
 #[derive(Serialize, Clone)]
@@ -5150,7 +5487,10 @@ fn agent_state_for(
 }
 
 #[tauri::command]
-async fn agent_radar(state: State<'_, AgentState>) -> Result<AgentRadarDto, String> {
+async fn agent_radar(
+    state: State<'_, AgentState>,
+    workspace_folder: Option<String>,
+) -> Result<AgentRadarDto, String> {
     let session = state
         .recorder
         .lock()
@@ -5171,8 +5511,16 @@ async fn agent_radar(state: State<'_, AgentState>) -> Result<AgentRadarDto, Stri
         .map_err(|_| "Windows change state is unavailable".to_string())?
         .clone();
 
+    let ws_path = workspace_folder
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
     tokio::task::spawn_blocking(move || {
         let processes = agent::enumerate_agent_processes();
+        let inv_cfg = agent::AgentScanConfig::from_env(ws_path);
+        let persistence_entries = collect_persistence_entries();
+        let inventory = agent::scan_agent_inventory(&inv_cfg, &persistence_entries);
         let mut panels = Vec::new();
         for kind in agent::AgentKind::ALL {
             let own: Vec<AgentProcessDto> = processes
@@ -5256,6 +5604,7 @@ async fn agent_radar(state: State<'_, AgentState>) -> Result<AgentRadarDto, Stri
             monitoring: session,
             windows,
             notes,
+            inventory,
         })
     })
     .await
@@ -5972,11 +6321,22 @@ mod overlay_fixture_tests {
             !is_window_alive(*hwnd_raw),
             "fake-overlay process still alive after close_overlay"
         );
-        // 6. Kill notepad (cleanup) and reap both children so the test
-        // leaves no zombies behind.
+        // 6. Kill notepad (cleanup) and wait briefly for fake-overlay to exit cleanly
+        // after WM_CLOSE so no zombies remain behind.
         let _ = notepad_proc.kill();
         let _ = notepad_proc.wait();
-        let _ = overlay_proc.try_wait();
+        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < wait_deadline {
+            match overlay_proc.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        if matches!(overlay_proc.try_wait(), Ok(None)) {
+            let _ = overlay_proc.kill();
+            let _ = overlay_proc.wait();
+        }
     }
     fn is_window_alive(hwnd_raw: isize) -> bool {
         use windows::Win32::Foundation::HWND;
@@ -6192,9 +6552,149 @@ mod threat_tests {
         tauri::async_runtime::block_on(async {
             let self_pid = std::process::id();
             let pids = vec![0, 1, 4, self_pid];
-            let res = stop_agent_pids(pids).await;
+            assert!(
+                stop_agent_pids(pids.clone(), None, None).await.is_err(),
+                "Unconfirmed stop_agent_pids call must be rejected"
+            );
+            let res = stop_agent_pids(pids, Some(true), None).await;
             assert!(res.is_ok(), "Command should succeed");
             assert_eq!(res.unwrap(), 0, "System and self PIDs must be skipped");
+        });
+    }
+
+    #[test]
+    fn test_stop_agent_pids_refuses_arbitrary_and_critical_processes() {
+        let current_pid = 4242;
+        assert!(!is_safe_agent_stop_target(
+            4,
+            current_pid,
+            Some("System"),
+            Some("ollama.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            current_pid,
+            current_pid,
+            Some("ollama.exe"),
+            Some("ollama.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1337,
+            current_pid,
+            Some("chrome.exe"),
+            None
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1338,
+            current_pid,
+            Some("lsass.exe"),
+            Some("lsass.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1339,
+            current_pid,
+            Some("cure-gui.exe"),
+            Some("cure-gui.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1340,
+            current_pid,
+            Some("notepad.exe"),
+            Some("ollama.exe")
+        ));
+        assert!(is_safe_agent_stop_target(
+            1341,
+            current_pid,
+            Some("ollama.exe"),
+            Some("ollama.exe")
+        ));
+
+        tauri::async_runtime::block_on(async {
+            let non_agent_live_pid = cure_core::process_scan::enumerate_processes()
+                .into_iter()
+                .find(|p| {
+                    p.pid > 4
+                        && !cure_core::agent::detection::enumerate_agent_processes()
+                            .iter()
+                            .any(|a| a.pid == p.pid)
+                })
+                .map(|p| p.pid)
+                .unwrap_or(999_999_991);
+            let res = stop_agent_pids(vec![non_agent_live_pid, 999_999_992], Some(true), None).await;
+            assert_eq!(
+                res.unwrap(),
+                0,
+                "Non-agent and bogus PIDs must never be killed"
+            );
+
+            // Spawn a benign non-agent child process and verify stop_agent_pids refuses to kill it.
+            let mut child = std::process::Command::new("cmd")
+                .args(["/C", "ping", "-n", "6", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn benign child process");
+            let child_pid = child.id();
+            let refused = stop_agent_pids(vec![child_pid], Some(true), None).await.unwrap();
+            assert_eq!(refused, 0, "Non-agent spawned subprocess must not be killed");
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "Benign non-agent child must still be alive"
+            );
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    }
+
+    #[test]
+    fn test_delete_threat_refuses_parent_traversal() {
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let sub = dir.path().join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            let victim = dir.path().join("victim.txt");
+            std::fs::write(&victim, b"keep-me").unwrap();
+
+            let traversal = format!("{}\\..\\victim.txt", sub.display());
+            let res = delete_threat_entry("trav-id".to_string(), traversal, None).await;
+            assert!(res.is_err(), "Must reject .. path traversal");
+            assert!(victim.exists(), "Target behind .. must remain untouched");
+        });
+    }
+
+    #[test]
+    fn test_delete_threat_refuses_program_files() {
+        tauri::async_runtime::block_on(async {
+            for target in [
+                r"C:\Program Files\ExampleApp\app.exe",
+                r"C:\Program Files (x86)\LegacyApp\tool.exe",
+                r"C:\Windows\explorer.exe",
+            ] {
+                let res = delete_threat_entry("pf-id".to_string(), target.to_string(), None).await;
+                assert!(res.is_err(), "Must refuse protected root path: {target}");
+            }
+        });
+    }
+
+    #[test]
+    fn test_delete_threat_refuses_directory_and_unsafe_pid() {
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let dir_res = delete_threat_entry(
+                "dir-id".to_string(),
+                dir.path().to_string_lossy().into_owned(),
+                None,
+            )
+            .await;
+            assert!(dir_res.is_err(), "Must refuse non-regular file/directory");
+
+            let self_pid = std::process::id();
+            let pid_res =
+                delete_threat_entry("pid-id".to_string(), String::new(), Some(self_pid)).await;
+            assert!(pid_res.is_err(), "Must refuse killing self PID");
+
+            let sys_pid_res =
+                delete_threat_entry("sys-pid-id".to_string(), String::new(), Some(4)).await;
+            assert!(sys_pid_res.is_err(), "Must refuse killing system PID 4");
         });
     }
 }

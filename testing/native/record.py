@@ -214,152 +214,45 @@ def ffmpeg_available() -> bool:
 # Timelines
 # ---------------------------------------------------------------------------
 
-# The companion showcase: every authored state, in the order an operator
-# would see them, with a real pet in the middle.
+# 3-Tab Cyber-Cat showcase (Virus Rescue).
 LUMA_SCRIPT = [
-    # The character is shown large enough to judge, in a fixed place, so
-    # the capture can be cut to it exactly. The application is still the
-    # real one; only the companion is moved and enlarged.
-    (
-        "js",
-        """() => {
-        const h = document.querySelector('[data-companion="overview"]');
-        if (!h) return;
-        h.style.setProperty('--luma-size', '600px');
-        h.style.position = 'fixed';
-        h.style.left = '700px';
-        h.style.top = '110px';
-        h.style.width = '600px';
-        h.style.zIndex = '40';
-        const fig = h.querySelector('.luma-figure');
-        if (fig) { fig.style.maxWidth = 'none'; }
-      }""",
-    ),
-    ("js", "() => document.getElementById('nav-overview').click()"),
+    ("js", "() => document.getElementById('nav-scan').click()"),
+    ("wait", 1.5),
+    ("js", "() => { if (window.CureCat) window.CureCat.setState('#vr-cat-companion', 'idle', 0); }"),
     ("wait", 2.0),
-    ("js", "() => window.CureCompanion.idle('Idle. Breathing, blinking.')"),
-    ("wait", 4.0),
-    ("js", "() => window.CureCompanion.curious('Curious. What is that?')"),
-    ("wait", 3.0),
-    ("js", "() => window.CureCompanion.scan('scan', 'Scanning the machine.')"),
-    ("wait", 4.0),
-    ("js", "() => window.CureCompanion.discovering(3, 'Three findings.')"),
+    ("js", "() => { if (window.CureCat) window.CureCat.setState('#vr-cat-companion', 'scanning', 45); }"),
     ("wait", 2.5),
-    ("js", "() => window.CureCompanion.thinking('Thinking it over.')"),
-    ("wait", 3.0),
-    (
-        "js",
-        """() => {
-        const svg = document.querySelector('[data-companion="overview"] .luma-svg');
-        const shape = svg.querySelector('.lm-body-shape');
-        const r = shape.getBoundingClientRect();
-        shape.dispatchEvent(new MouseEvent('click', {
-          bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2}));
-      }""",
-    ),
-    ("wait", 2.5),
-    ("js", "() => window.CureCompanion.review(2, 'Two to review.')"),
-    ("wait", 2.5),
-    ("js", "() => window.CureCompanion.cleanup('cleanup', 'Sorting', 'Two files sorted.')"),
-    ("wait", 2.5),
-    ("js", "() => window.CureCompanion.seal('Sealing the file.')"),
-    ("wait", 2.5),
-    (
-        "js",
-        "() => window.CureCompanion.cleanup('success', 'All clear!', 'Everything checked out.')",
-    ),
-    ("wait", 3.5),
-    ("js", "() => window.CureCompanion.cancelled('Stopped before the end.')"),
-    ("wait", 2.5),
-    ("js", "() => window.CureCompanion.failed('Needs a look.')"),
-    ("wait", 2.5),
-    # The fold: the standing cat goes down, and the curled one takes its
-    # place. The two drawings are never on screen together.
-    ("js", "() => window.CureCompanion.sleep()"),
-    ("wait", 7.0),
-    ("js", "() => window.CureCompanion.wake()"),
+    ("js", "() => { if (window.CureCat) window.CureCat.setState('#vr-cat-companion', 'threat-found', 100); }"),
+    ("wait", 2.0),
+    ("js", "() => { if (window.CureCat) window.CureCat.swat('#vr-cat-companion', 'clean'); }"),
     ("wait", 2.5),
 ]
 
-# The operator journey, against the real backend.
+# The operator journey across the 3-tab UI against the real backend.
 WALKTHROUGH_SCRIPT = [
-    ("js", "() => document.getElementById('nav-overview').click()"),
-    ("wait", 1.5),
-    ("shot", "01-overview"),
     ("js", "() => document.getElementById('nav-scan').click()"),
     ("wait", 1.5),
-    ("shot", "02-rescue"),
+    ("shot", "01-virus-rescue"),
+    ("js", "() => document.getElementById('nav-agents').click()"),
+    ("wait", 1.5),
+    ("shot", "02-agent-radar"),
     ("js", "() => document.getElementById('nav-cleanup').click()"),
     ("wait", 1.5),
     ("shot", "03-storage-idle"),
-    ("js", "() => document.getElementById('sw-scan').click()"),
+    ("js", "() => document.getElementById('sm-scan-now').click()"),
     ("wait", 2.0),
     ("shot", "04-storage-scanning"),
     (
         "waitfor",
-        "() => (document.getElementById('sw-status-text')||{}).textContent === 'Measured'",
+        "() => { const st = document.getElementById('sm-sensor-stage'); const t = document.getElementById('sm-timer-text'); return (st && st.classList.contains('is-complete')) || (t && t.textContent.startsWith('COMPLETED')); }",
         300,
     ),
     ("wait", 1.4),
     ("shot", "05-storage-measured"),
-    ("js", "() => document.getElementById('sw-tab-map').click()"),
-    ("wait", 1.8),
-    ("shot", "06-storage-map"),
-    ("js", "() => document.getElementById('sw-tab-large').click()"),
-    ("wait", 1.4),
-    ("shot", "07-storage-largest"),
-    ("js", "() => document.getElementById('sw-tab-dupes').click()"),
-    ("wait", 1.4),
-    ("shot", "08-storage-duplicates"),
-    ("js", "() => document.getElementById('sw-tab-coverage').click()"),
-    ("wait", 1.4),
-    ("shot", "09-storage-coverage"),
 ]
 
-# The acceptance captures: each step leaves the application in a state
-# worth looking at.
-SHOTS_SCRIPT = [
-    ("js", "() => document.getElementById('nav-overview').click()"),
-    ("wait", 1.6),
-    ("shot", "01-overview-with-luma"),
-    (
-        "js",
-        """() => {
-        const s = document.querySelector('[data-companion="overview"] .luma-hide');
-        if (s) s.click();
-      }""",
-    ),
-    ("wait", 1.2),
-    ("shot", "02-overview-luma-hidden"),
-    ("js", "() => document.getElementById('nav-cleanup').click()"),
-    ("wait", 1.4),
-    ("shot", "03-storage-idle"),
-    ("js", "() => document.getElementById('sw-scan').click()"),
-    ("wait", 1.6),
-    ("shot", "04-storage-scanning"),
-    (
-        "waitfor",
-        "() => (document.getElementById('sw-status-text')||{}).textContent === 'Measured'",
-        300,
-    ),
-    ("wait", 1.4),
-    ("shot", "05-storage-completed"),
-    ("js", "() => document.getElementById('sw-tab-map').click()"),
-    ("wait", 1.8),
-    ("shot", "06-storage-treemap"),
-    ("js", "() => document.getElementById('sw-tab-large').click()"),
-    ("wait", 1.4),
-    ("shot", "07-storage-largest-files"),
-    ("js", "() => document.getElementById('sw-tab-dupes').click()"),
-    ("wait", 1.4),
-    ("shot", "08-storage-duplicates"),
-    ("js", "() => document.getElementById('sw-tab-coverage').click()"),
-    ("wait", 1.4),
-    ("shot", "09-storage-coverage"),
-    ("js", "() => document.getElementById('nav-eventlog').click()"),
-    ("wait", 1.4),
-    ("shot", "10-display-preferences"),
-]
+# The acceptance captures across the 3 workstations.
+SHOTS_SCRIPT = WALKTHROUGH_SCRIPT
 
 
 def main() -> int:
@@ -386,9 +279,7 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
 
     env = dict(os.environ)
-    env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-        f"--remote-debugging-port={args.port}"
-    )
+    env["CURE_E2E_CDP_PORT"] = str(args.port)
     app = subprocess.Popen([args.exe], env=env)
     capture = None
     hidden: list[int] = []

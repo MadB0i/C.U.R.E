@@ -1219,3 +1219,20 @@
     transform: translateY(0);
   }
 }
+
+/* ---------- Reduced motion (final override) ---------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .xray-live::before,
+  .xray-field[data-running="true"]::after,
+  .xray-scanline,
+  .xr-results:not(.hidden) .xr-result-findings > li {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+  .xr-layer,
+  .xr-layer-more,
+  .xray-field[data-running="true"] ~ .xr-side .xray-telemetry-hud,
+  .xr-workstation:has(.xray-field[data-running="true"]) .xray-telemetry-hud {
+    transition-duration: 0.01ms !important;
+  }
+}

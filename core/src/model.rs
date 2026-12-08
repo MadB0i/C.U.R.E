@@ -14,6 +14,7 @@ pub enum PersistenceSource {
     IfeoDebugger,
     AppInitDlls,
     ComHijack,
+    FileHeuristic,
 }
 
 impl PersistenceSource {
@@ -27,6 +28,7 @@ impl PersistenceSource {
             Self::IfeoDebugger => "ifeo-debugger",
             Self::AppInitDlls => "appinit-dlls",
             Self::ComHijack => "com-hijack",
+            Self::FileHeuristic => "file-heuristic",
         }
     }
 
@@ -36,7 +38,7 @@ impl PersistenceSource {
     /// are NEVER auto-remediated — they get manual, backed-up instructions.
     pub fn is_file_backed(&self) -> bool {
         match self {
-            Self::StartupFolder | Self::ScheduledTask => true,
+            Self::StartupFolder | Self::ScheduledTask | Self::FileHeuristic => true,
             Self::RegistryRun
             | Self::WindowsService
             | Self::WmiSubscription

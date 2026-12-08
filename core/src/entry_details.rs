@@ -49,8 +49,17 @@ pub struct ShortcutDetails {
 }
 
 pub fn for_entry(entry: &PersistenceEntry) -> EntryDetails {
-    // Signature/publisher for whatever the command resolves to (any source).
-    let exe = crate::signature::resolve_executable_path(&entry.command);
+    // Signature/publisher for whatever the command resolves to (any source),
+    // falling back to `entry.location` for file-backed heuristic findings.
+    let exe = crate::signature::resolve_executable_path(&entry.command).or_else(|| {
+        if entry.source.is_file_backed() {
+            let p = Path::new(&entry.location);
+            if p.is_file() {
+                return Some(p.to_path_buf());
+            }
+        }
+        None
+    });
     let (signature, publisher) = match exe.as_deref() {
         Some(path) => {
             let detail = crate::signature::signature_detail(path);

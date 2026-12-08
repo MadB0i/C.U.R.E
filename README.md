@@ -9,7 +9,7 @@
   <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Rust-2021_Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021"></a>
   <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Tauri-v2_Desktop-24C8D8?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2"></a>
   <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Privacy-Zero_Telemetry-10B981?style=for-the-badge" alt="Zero Telemetry"></a>
-  <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Tests-620+_Passing-success?style=for-the-badge" alt="620+ Tests Passing"></a>
+  <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Tests-680+_Passing-success?style=for-the-badge" alt="680+ Tests Passing"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License"></a>
 </p>
 
@@ -38,7 +38,7 @@ Most modern viruses and trojans don't look like `.exe` files anymore. Modern att
 
 - **Instant Local Heuristics:** Evaluates command line flags, entropy, and drop zones in real-time. No cloud required.
 - **10-Surface Deep Inspection:** Scans Registry Run/RunOnce, IFEO, AppInit DLLs, COM Hijacks, Active Setup, WMI, Services, Tasks, and Startup Folders.
-- **Move, Never Delete:** Every flagged threat is safely isolated into an encrypted, SHA-256 sealed quarantine vault. If needed, you can restore any file with **1-click undo**.
+- **Move, Never Delete:** Every flagged threat is safely isolated into an ACL-preserved, SHA-256 indexed quarantine vault. If needed, you can restore any file with **1-click undo**.
 - **100% Offline & Zero Telemetry:** No data ever leaves your computer. No accounts, no background tracking, no internet connection required.
 
 ---
@@ -46,20 +46,20 @@ Most modern viruses and trojans don't look like `.exe` files anymore. Modern att
 ## ⚡ The 3 Core Rescue Workstations
 
 ### 1. 🛡️ Virus Rescue (`#scan-view`)
-- **Cyber-Cat Heuristic Scanner:** Deeply inspects your system for hidden droppers, suspicious arguments, and persistent malware.
+- **Cyber-Cat & Neural Heuristic Scanner:** Inspects persistence hooks, running processes, hidden dot-folders, PE anomalies/entropy, obfuscated scripts, and NTFS Alternate Data Streams (`Quick Sweep`, `Deep + Hidden`, and `Custom Folder`).
 - **Safe Test Threat Button:** Test detection capabilities anytime with a single click—spawns a harmless test dropper in `%TEMP%` to verify the scanner.
-- **Custom Rules Engine:** Easily add custom detection rules (`%APPDATA%\cure\rules\*.rule`) to catch specific suspicious patterns or red-team payloads.
-- **Industry Standard Export:** Export complete forensic dossiers directly to **SARIF v2.1.0** and JSON for audits and GitHub Code Scanning.
+- **Quarantine Vault (`Restore (Undo)` + Typed-`DELETE` Purge):** Safe-moved files and isolated NTFS ADS payloads (leaving host files intact) land in an ACL-snapshotted, SHA-256 verified vault with 1-click **Restore (Undo)** and explicit typed-`DELETE` permanent purge confirmation.
+- **Custom Rules Engine & SARIF Export:** Add local rules (`%LOCALAPPDATA%\CURE\rules\*.rule`) and export sanitized **SARIF v2.1.0** or JSON forensic dossiers.
 
 ### 2. 🤖 AI Agents Radar (`#view-agents`)
 - **Coding Bot Discovery:** Automatically identifies running AI coding agents and local LLM engines (Antigravity, Claude Code, Cursor, OpenCode, Codex, Ollama, LM Studio).
-- **Process & Memory Telemetry:** Groups multi-process instances (e.g., 7 child PIDs) into a unified telemetry card with real-time RAM and port tracking.
+- **Process & Memory Telemetry:** Groups multi-process instances (e.g., 7 child PIDs) into a unified telemetry card with Authenticode verification and real-time RAM telemetry.
 - **Credential Protection:** Automatically masks sensitive API keys, session tokens, and secrets from reports and displays.
 
 ### 3. 💾 Storage & Move Rescue (`#cleanup-view`)
-- **Instant Space Discovery:** Finds the true largest space consumers (`.codex`, `.android`, `.gradle`, `.cargo`, caches) in **2–4 seconds** without freezing your PC.
+- **Quick & Deep + Duplicates Discovery:** Uncovers the true largest space consumers (`.codex`, `.android`, `.gradle`, `.cargo`, large hidden/system caches) plus byte-identical **SHA-256 duplicate groups** with bounded, reparse-safe walks.
 - **Uninstalled App Leftovers:** Detects and flags orphaned folders left behind by uninstalled applications.
-- **Sentinel Oculus Bit-for-Bit Relocation:** Safely moves heavy directories from a crowded drive (e.g., C: to D:) with bit-for-bit SHA-256 verification and automatic NTFS redirection. **Zero data loss guaranteed.**
+- **Sentinel Oculus Bit-for-Bit Relocation:** Safely moves heavy directories between drives with bit-for-bit SHA-256 verification and automatic NTFS junction redirection. **Zero data loss guaranteed.**
 
 ---
 
@@ -68,19 +68,29 @@ Most modern viruses and trojans don't look like `.exe` files anymore. Modern att
 For terminal lovers, DevOps engineers, and CI/CD automation:
 
 ```powershell
-# Interactive system scan
+# Persistence & process scan
 cure scan
 
-# Export results in SARIF v2.1.0 for GitHub Actions / CI/CD
+# Include quick file heuristic sweep (Temp, Downloads, AppData)
+cure scan --files
+
+# Deep hidden dot-folder, NTFS ADS, PE entropy & script cradle sweep (optional filters: --no-hidden, --no-ads)
+cure scan --deep
+
+# Inspect a custom directory or rescue drive recursively
+cure scan --path D:\SuspectDrop --no-ads
+
+# Export results in SARIF v2.1.0 for GitHub Actions / CI/CD (paths sanitized by default; add --full-paths to include raw user paths)
 cure scan --format sarif --output results.sarif
 
 # Discover running AI agents and LLM processes
 cure agents
 
-# Inspect storage health and largest consumers
-cure storage scan
+# Inspect storage health, deep hidden caches, and verified SHA-256 duplicates
+cure storage scan --depth deep --abandoned
+cure storage duplicates --root C:\Users
 
-# Quarantine a detected threat (safely reversible)
+# Quarantine a detected threat (including --files / --deep / --path / ADS findings; reversible via 1-step undo)
 cure quarantine <id>
 cure undo <id>
 ```
@@ -115,11 +125,12 @@ cargo run --release -p cure_cli -- scan
 
 ## 🧪 Comprehensive Verification Suite
 
-C.U.R.E is backed by **620+ automated unit, integration, and sealed-sandbox tests**:
+C.U.R.E is backed by **680+ automated unit, integration, and sealed-sandbox tests** (`686` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
 
 ```powershell
-# Run all workspace tests (620+ passing)
+# Run all workspace & GUI tests
 cargo test --workspace
+cargo test --manifest-path gui/src-tauri/Cargo.toml
 
 # Zero-warning clippy linter check
 cargo clippy --workspace --all-targets -- -D warnings

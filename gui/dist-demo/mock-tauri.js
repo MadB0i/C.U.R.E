@@ -832,7 +832,11 @@
         permission_denied_files: 0,
         reparse_points_skipped: 3,
         skipped_links: [],
-        locked_or_vanished: 1,
+        locked_or_vanished: partial ? 1 : 0,
+        hidden_files_seen: 4,
+        system_files_seen: 2,
+        scan_engine_mode: "Parallel Walk (Sample)",
+        mft_usn_entries: null,
         duration_ms: window.__CURE_MOCK_STORAGE_DELAY_MS,
         cancelled: false,
         volume_total_bytes: 512 * 1024 * MB,
@@ -853,6 +857,7 @@
       },
       duplicate_coverage: {
         files_considered: files.length,
+        fully_hashed: files.length,
         size_buckets: 4,
         partial_hash_groups: 2,
         full_hash_groups: 2,
@@ -1473,7 +1478,8 @@
     };
   }
 
-  async function runAutoScan() {
+  async function runAutoScan(options) {
+    window.__CURE_MOCK_SCAN_CANCELLED = false;
     scanRuns += 1;
     if (window.__CURE_MOCK_SCAN_ERROR)
       throw new Error(
@@ -1600,15 +1606,21 @@
       review.push({
         id: "threat-stealth-test",
         name: "cure_defender_bypass_test.bat",
-        source: "startup-folder",
+        source: "FileHeuristic",
         location: "C:\\Users\\MockUser\\AppData\\Local\\Temp\\cure_defender_bypass_test.bat",
-        command: "powershell -WindowStyle Hidden -EncodedCommand SGVsbG8gV29ybGQ=",
+        command: "C:\\Users\\MockUser\\AppData\\Local\\Temp\\cure_defender_bypass_test.bat",
         risk: "HighRisk",
         score: 95,
-        evidence: [{
-          category: "HeuristicDetection",
-          detail: "Obfuscated script dropper containing stealth execution patterns: -WindowStyle Hidden, -EncodedCommand",
-        }],
+        evidence: [
+          {
+            level: "Observed",
+            detail: "Obfuscated script dropper containing stealth execution patterns: -WindowStyle Hidden, -EncodedCommand",
+          },
+          {
+            level: "Observed",
+            detail: "Captured cradle: powershell -WindowStyle Hidden -EncodedCommand SGVsbG8gV29ybGQ=",
+          },
+        ],
       });
     }
     emit("scan-progress", { stage: "done", message: "Scan complete", count: (n + 1450) });
@@ -1623,6 +1635,7 @@
         "ms/item",
     );
 
+    const scanMode = (options && options.mode) || "quick";
     var result = {
       total: (n + 1450),
       high_risk_cleaned: [], // real backend never auto-cleans; review-only
@@ -1642,8 +1655,19 @@
         { area: "COM registrations", state: "Checked", detail: "0 entries" },
         { area: "Running processes", state: "Checked", detail: "15 enumerated" },
         { area: "Ransom indicators", state: "Checked", detail: "4 folders, 0 findings" },
+        {
+          area: "Deep & Hidden Files",
+          state: "Checked",
+          detail: "1,120 files (6 dot/hidden, 2 ADS)",
+        },
       ],
       elevated: false,
+      files_scanned: 1120,
+      hidden_files_seen: 6,
+      ads_streams_seen: 2,
+      hidden_processes_detected: 0,
+      scan_mode: scanMode,
+      cancelled: !!window.__CURE_MOCK_SCAN_CANCELLED,
     };
 
     if (window.__CURE_MOCK_COVERAGE)
@@ -1850,7 +1874,9 @@
     }
   } catch (_) {}
 
-  function mockAgentRadar() {
+  function mockAgentRadar(workspaceFolder) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hasWs = !!(workspaceFolder && String(workspaceFolder).trim());
     const opencodeProcess = {
       pid: 6214,
       name: "opencode.exe",
@@ -1906,6 +1932,135 @@
         "A running process does not prove that an agent is generating code or executing tasks.",
         "Synthetic demo data. No process on this machine is inspected.",
       ],
+      inventory: {
+        last_checked_unix: nowSec,
+        workspace_dir: hasWs ? String(workspaceFolder) : null,
+        installed_folders: [
+          {
+            agent_id: "claude",
+            label: "Claude Code",
+            path: "C:\\Users\\demo\\.claude",
+            last_modified_unix: nowSec - 1800,
+            size_bytes: 245760,
+            size_class: "Small (< 1 MB)",
+            entry_count: 14,
+            metadata_truncated: false,
+            evidence: {
+              level: "Observed",
+              detail: "Observed directory metadata at C:\\Users\\demo\\.claude (Small (< 1 MB), 14 entries; conversation contents not read)",
+            },
+          },
+          {
+            agent_id: "codex",
+            label: "Codex CLI",
+            path: "C:\\Users\\demo\\.codex",
+            last_modified_unix: nowSec - 3600,
+            size_bytes: 51200,
+            size_class: "Small (< 1 MB)",
+            entry_count: 6,
+            metadata_truncated: false,
+            evidence: {
+              level: "Observed",
+              detail: "Observed directory metadata at C:\\Users\\demo\\.codex (Small (< 1 MB), 6 entries; conversation contents not read)",
+            },
+          },
+        ],
+        mcp_servers: [
+          {
+            name: "filesystem",
+            source_file: "C:\\Users\\demo\\AppData\\Roaming\\Claude\\claude_desktop_config.json",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\demo\\src"],
+            env_var_names: ["OPENAI_API_KEY"],
+            observed_facts: [
+              "Launcher: npx",
+              "Args contain filesystem path on drive C:\\",
+              "Env var names configured (1): OPENAI_API_KEY (values omitted)",
+            ],
+            evidence: {
+              level: "Observed",
+              detail: "Parsed read-only MCP config 'filesystem' from claude_desktop_config.json (transport: stdio, command never executed)",
+            },
+          },
+          {
+            name: "docs-sse",
+            source_file: "C:\\Users\\demo\\.codex\\config.toml",
+            transport: "sse",
+            command: "https://docs.example.invalid",
+            args: [],
+            env_var_names: ["DOCS_TOKEN"],
+            observed_facts: [
+              "Remote URL present (https://docs.example.invalid)",
+              "Env var names configured (1): DOCS_TOKEN (values omitted)",
+            ],
+            evidence: {
+              level: "Observed",
+              detail: "Parsed read-only MCP config 'docs-sse' from config.toml (transport: sse, command never executed)",
+            },
+          },
+        ],
+        secret_exposures: [
+          {
+            key_type: "OpenAI-style API Key",
+            variable_name: "OPENAI_API_KEY",
+            file_path: hasWs ? String(workspaceFolder) + "\\.env" : "C:\\Users\\demo\\AppData\\Roaming\\Claude\\claude_desktop_config.json",
+            line_number: 8,
+            status: "found, masked",
+            evidence: {
+              level: "Observed",
+              detail: "Observed OpenAI-style API Key in variable 'OPENAI_API_KEY' (found, masked)",
+            },
+          },
+        ],
+        editor_extensions: [
+          {
+            editor: "VS Code",
+            extension_id: "github.copilot",
+            display_name: "GitHub Copilot",
+            publisher: "github",
+            version: "1.250.0",
+            manifest_path: "C:\\Users\\demo\\.vscode\\extensions\\github.copilot\\package.json",
+            evidence: {
+              level: "Observed",
+              detail: "Observed VS Code extension manifest github.copilot v1.250.0",
+            },
+          },
+        ],
+        persistence_hooks: [
+          {
+            name: "OpenCodeAgent",
+            source: "startup-folder",
+            location: "C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\opencode.lnk",
+            command: "C:\\Users\\demo\\AppData\\Local\\Programs\\opencode\\opencode.exe --api-key ***",
+            matched_agent: "OpenCode",
+            evidence: {
+              level: "Observed",
+              detail: "Observed StartupFolder entry 'OpenCodeAgent' referencing 'OpenCode'",
+            },
+          },
+        ],
+        coverage: [
+          { area: "Installed agent folders", state: "Checked", detail: "2 agent config folder(s) inventoried" },
+          { area: "MCP server configs", state: "Checked", detail: "2 server(s) read across 2 config(s)" },
+          {
+            area: "Secret exposure audit",
+            state: hasWs ? "Checked" : { Partial: { skipped: 0 } },
+            detail: hasWs ? "Workspace .env audited; 1 masked exposure(s)" : "Workspace .env not checked (no folder chosen)",
+          },
+          { area: "Editor AI extensions", state: "Checked", detail: "1 AI extension(s) found" },
+          { area: "Agent persistence hooks", state: "Checked", detail: "1 agent-related entry" },
+        ],
+        incomplete_items: hasWs
+          ? []
+          : [
+              {
+                area: "Workspace .env audit",
+                path: "(none selected)",
+                reason: "Pick a workspace folder above to audit project-level .mcp.json and .env secrets",
+              },
+            ],
+      },
     };
   }
 
@@ -2036,7 +2191,63 @@
             );
           }
           case "run_auto_scan":
-            return runAutoScan();
+            return runAutoScan(args && args.options);
+          case "cancel_auto_scan":
+            window.__CURE_MOCK_SCAN_CANCELLED = true;
+            return Promise.resolve();
+          case "pick_scan_folder":
+            return Promise.resolve(
+              (args && args.initialDir) || "C:\\Users\\MockUser\\Downloads",
+            );
+          case "quarantine_all_threats": {
+            const ids = (args && Array.isArray(args.ids)) ? args.ids : [];
+            const quarantined = [];
+            const skipped = [];
+            ids.forEach((qid) => {
+              const idStr = String(qid);
+              if (idStr.startsWith("proc-")) {
+                skipped.push(idStr);
+                return;
+              }
+              if (idStr === "threat-stealth-test") {
+                window.__CURE_MOCK_TEST_THREAT = false;
+              }
+              if (!__mockQuarantine.some((r) => r.id === idStr)) {
+                __mockQuarantine.push({
+                  id: idStr,
+                  name: idStr,
+                  source: "file-heuristic",
+                  original_path: STARTUP_DIR + idStr,
+                  quarantine_path: "C:\\cure-mock\\data\\quarantine\\" + idStr,
+                  archived_at: new Date().toISOString(),
+                  state: "Committed",
+                  file_size: 4096,
+                  sha256_hex: "bd5b914a3b5d21dc498e99fc5f766f4a56b4afcb03e482fd931a21c5b24c91da",
+                  acl_captured: true,
+                  security_notes: [],
+                });
+              }
+              quarantined.push(idStr);
+            });
+            return delay(250).then(() => ({
+              quarantined: quarantined,
+              manual_review_skipped: skipped,
+              errors: [],
+            }));
+          }
+          case "delete_quarantined_entry": {
+            const phrase = String((args && (args.confirmPhrase || args.confirm_phrase)) || "").trim();
+            if (phrase !== "DELETE") {
+              return Promise.reject(new Error("Confirmation phrase mismatch: type DELETE."));
+            }
+            const qid = String((args && args.id) || "");
+            const idx = __mockQuarantine.findIndex((r) => r.id === qid);
+            if (idx === -1) {
+              return Promise.reject(new Error("Quarantine entry not found."));
+            }
+            const removed = __mockQuarantine.splice(idx, 1)[0];
+            return delay(200).then(() => "Permanently purged " + removed.name);
+          }
           case "spawn_test_stealth_threat": {
             window.__CURE_MOCK_TEST_THREAT = true;
             return Promise.resolve("C:\\Users\\MockUser\\AppData\\Local\\Temp\\cure_defender_bypass_test.bat");
@@ -2056,6 +2267,9 @@
             const qid = String(
               args && args.id ? args.id : "mock-q-" + Date.now(),
             );
+            if (qid === "threat-stealth-test") {
+              window.__CURE_MOCK_TEST_THREAT = false;
+            }
             const qname = String(args && args.name ? args.name : "entry");
             if (!__mockQuarantine.some((r) => r.id === qid)) {
               __mockQuarantine.push({
@@ -2323,6 +2537,27 @@
                 selectable: true,
               },
             ]);
+          case "list_uninstalled_leftovers": {
+            return Promise.resolve(
+              window.__CURE_MOCK_STORAGE_EMPTY
+                ? []
+                : [
+                    {
+                      path: "C:\\Users\\bob\\AppData\\Local\\RetiredVendor",
+                      app_name: "RetiredVendor",
+                      size_allocated: 148 * 1024 * 1024,
+                      file_count: 912,
+                      days_since_change: 430,
+                      tier: "unknown",
+                      tier_label: "Unknown",
+                      reasons: [
+                        "newest file inside was modified 430 days ago",
+                        "no installed program lists this location",
+                      ],
+                    },
+                  ],
+            );
+          }
           case "storage_rescue_status": {
             const GB = 1024 * 1024 * 1024;
             const src = (args && args.source_drive) || "C:";
@@ -2501,14 +2736,16 @@
                 new Error(String(window.__CURE_MOCK_FAIL_RESCUE)),
               );
             }
-            const candId = (args && args.candidate_id) || "downloads";
-            const srcPath = (args && args.source_path) || "C:\\Users\\Operator\\Downloads";
-            const tgtPath = (args && args.target_path) || "D:\\CURE_Relocated\\Downloads";
-            const srcDrive = (args && args.source_drive) || "C:";
-            const tgtDrive = (args && args.target_drive) || "D:";
+            const candId = (args && (args.candidateId || args.candidate_id)) || "downloads";
+            const srcPath = (args && (args.sourcePath || args.source_path)) || "C:\\Users\\Operator\\Downloads";
+            const tgtPath = (args && (args.targetPath || args.target_path)) || "D:\\CURE_Relocated\\Downloads";
+            const srcDrive = (args && (args.sourceDrive || args.source_drive)) || "C:";
+            const tgtDrive = (args && (args.targetDrive || args.target_drive)) || "D:";
+            const hintBytes = Number((args && (args.sizeBytes || args.size_bytes)) || 0);
 
             const totalFiles = 842;
-            const totalBytes = 42.4 * 1024 * 1024 * 1024;
+            const totalBytes = hintBytes > 0 ? hintBytes : 42.4 * 1024 * 1024 * 1024;
+            window.__CURE_MOCK_LAST_RELOCATED_BYTES = totalBytes;
             const emitP = (files, pct, phase, curr) => {
               if (window.__CURE_MOCK_EMIT) {
                 window.__CURE_MOCK_EMIT("rescue-migration-progress", {
@@ -2633,13 +2870,14 @@
             if (token !== `CONFIRM_CLEANUP_${candId}_${expectedNonce}`) {
               return Promise.reject(new Error(`Invalid confirmation token. Expected 'CONFIRM_CLEANUP_${candId}_${expectedNonce}'`));
             }
+            const freedBytes = Number(window.__CURE_MOCK_LAST_RELOCATED_BYTES || 24.6 * 1024 * 1024 * 1024);
             return Promise.resolve({
               candidate_id: candId,
               source_path: srcPath,
               c_free_before_bytes: 18.2 * 1024 * 1024 * 1024,
-              c_free_after_bytes: 42.8 * 1024 * 1024 * 1024,
-              actual_bytes_freed: 24.6 * 1024 * 1024 * 1024,
-              cleanup_status: "Source cleaned up successfully. C: drive freed 24.6 GB.",
+              c_free_after_bytes: 18.2 * 1024 * 1024 * 1024 + freedBytes,
+              actual_bytes_freed: freedBytes,
+              cleanup_status: "Source cleaned up successfully.",
             });
           }
           case "operator_status": {
@@ -2978,7 +3216,7 @@
             });
           case "agent_radar":
             return delay(120).then(function () {
-              return mockAgentRadar();
+              return mockAgentRadar(args && (args.workspaceFolder || args.workspace_folder));
             });
           case "flight_start": {
             const requested = String((args && args.workspace) || "").trim();

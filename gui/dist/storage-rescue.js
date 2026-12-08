@@ -54,6 +54,9 @@
   /* ---------- Initialization & Activation ---------- */
 
   async function loadRescueStatus() {
+    if (!window.__TAURI_INTERNALS__ && !window.__TAURI__ && !window.__TAURI_INVOKE__) {
+      return;
+    }
     try {
       const data = await invoke("storage_rescue_status", {
         sourceDrive: state.sourceDrive,

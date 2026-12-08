@@ -207,6 +207,261 @@ pub fn query_low_level_volume_geometry(drive: &str) -> Option<LowLevelVolumeGeom
     }
 }
 
+/// Summary of an NTFS MFT/USN enumeration pass (when elevated on NTFS).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct NtfsUsnSummary {
+    pub drive_letter: String,
+    pub used_mft: bool,
+    pub total_entries: u64,
+    pub dir_entries: u64,
+    pub file_entries: u64,
+    pub hidden_entries: u64,
+    pub system_entries: u64,
+    pub reparse_entries: u64,
+    pub note: String,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct RawUsnJournalDataV0 {
+    usn_journal_id: u64,
+    first_usn: i64,
+    next_usn: i64,
+    lowest_valid_usn: i64,
+    max_usn: i64,
+    maximum_size: u64,
+    allocation_delta: u64,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct RawMftEnumDataV0 {
+    start_file_reference_number: u64,
+    low_usn: i64,
+    high_usn: i64,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct RawUsnRecordV2Header {
+    record_length: u32,
+    major_version: u16,
+    minor_version: u16,
+    file_reference_number: u64,
+    parent_file_reference_number: u64,
+    usn: i64,
+    time_stamp: i64,
+    reason: u32,
+    source_info: u32,
+    security_id: u32,
+    file_attributes: u32,
+    file_name_length: u16,
+    file_name_offset: u16,
+}
+
+/// Enumerate active NTFS MFT records directly via `FSCTL_ENUM_USN_DATA` when
+/// running with volume-read / Administrator privilege.
+///
+/// Degrades cleanly and honestly (`used_mft: false`) when non-NTFS or when
+/// Windows returns `ERROR_ACCESS_DENIED`, so callers always fall back to the
+/// parallel directory walker without guessing.
+pub fn enumerate_ntfs_usn_summary(
+    drive: &str,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    max_entries: u64,
+) -> NtfsUsnSummary {
+    let clean_drive = drive.trim_end_matches(['\\', '/']).to_ascii_uppercase();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::sync::atomic::Ordering;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_HANDLE_EOF, GENERIC_READ,
+        };
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+
+        const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00f4;
+        const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00b3;
+        const FILE_ATTR_HIDDEN: u32 = 0x0000_0002;
+        const FILE_ATTR_SYSTEM: u32 = 0x0000_0004;
+        const FILE_ATTR_DIRECTORY: u32 = 0x0000_0010;
+        const FILE_ATTR_REPARSE: u32 = 0x0000_0400;
+
+        extern "system" {
+            fn DeviceIoControl(
+                h_device: windows::Win32::Foundation::HANDLE,
+                dw_io_control_code: u32,
+                lp_in_buffer: *const std::ffi::c_void,
+                n_in_buffer_size: u32,
+                lp_out_buffer: *mut std::ffi::c_void,
+                n_out_buffer_size: u32,
+                lp_bytes_returned: *mut u32,
+                lp_overlapped: *mut std::ffi::c_void,
+            ) -> windows::Win32::Foundation::BOOL;
+        }
+
+        let mut summary = NtfsUsnSummary {
+            drive_letter: clean_drive.clone(),
+            ..Default::default()
+        };
+
+        if let Some(geom) = query_low_level_volume_geometry(&clean_drive) {
+            if !geom.is_ntfs {
+                summary.note = format!(
+                    "{} volume uses {} (MFT USN skipped; using parallel walk)",
+                    clean_drive, geom.filesystem
+                );
+                return summary;
+            }
+        }
+
+        let volume_path = format!(r"\\.\{}", clean_drive);
+        let wide: Vec<u16> = std::ffi::OsStr::new(&volume_path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let Ok(handle) = (unsafe {
+            CreateFileW(
+                PCWSTR::from_raw(wide.as_ptr()),
+                GENERIC_READ.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        }) else {
+            summary.note =
+                "NTFS MFT USN fast path unavailable without elevation (using parallel walk)"
+                    .to_string();
+            return summary;
+        };
+
+        let mut journal = RawUsnJournalDataV0::default();
+        let mut bytes_ret: u32 = 0;
+        let q_ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_QUERY_USN_JOURNAL,
+                std::ptr::null(),
+                0,
+                &mut journal as *mut _ as *mut std::ffi::c_void,
+                std::mem::size_of::<RawUsnJournalDataV0>() as u32,
+                &mut bytes_ret,
+                std::ptr::null_mut(),
+            )
+        };
+        let high_usn = if q_ok.as_bool() {
+            journal.next_usn
+        } else {
+            i64::MAX
+        };
+
+        let mut enum_data = RawMftEnumDataV0 {
+            start_file_reference_number: 0,
+            low_usn: 0,
+            high_usn,
+        };
+        let mut out_buf = vec![0u8; 64 * 1024];
+
+        loop {
+            if cancel.load(Ordering::Relaxed) || summary.total_entries >= max_entries {
+                break;
+            }
+            let mut returned: u32 = 0;
+            let ok = unsafe {
+                DeviceIoControl(
+                    handle,
+                    FSCTL_ENUM_USN_DATA,
+                    &enum_data as *const _ as *const std::ffi::c_void,
+                    std::mem::size_of::<RawMftEnumDataV0>() as u32,
+                    out_buf.as_mut_ptr() as *mut std::ffi::c_void,
+                    out_buf.len() as u32,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if !ok.as_bool() {
+                let err = unsafe { GetLastError() };
+                if err != ERROR_HANDLE_EOF && summary.total_entries == 0 {
+                    summary.note = format!(
+                        "NTFS MFT USN read restricted (Win32 code {}; using parallel walk)",
+                        err.0
+                    );
+                    let _ = unsafe { CloseHandle(handle) };
+                    return summary;
+                }
+                break;
+            }
+            let ret_len = returned as usize;
+            if ret_len <= 8 || ret_len > out_buf.len() {
+                break;
+            }
+            let next_frn = u64::from_le_bytes(out_buf[0..8].try_into().unwrap_or([0; 8]));
+            let mut offset = 8usize;
+            while offset + std::mem::size_of::<RawUsnRecordV2Header>() <= ret_len {
+                let hdr = unsafe {
+                    std::ptr::read_unaligned(
+                        out_buf.as_ptr().add(offset) as *const RawUsnRecordV2Header
+                    )
+                };
+                if hdr.record_length == 0 || offset + hdr.record_length as usize > ret_len {
+                    break;
+                }
+                summary.total_entries += 1;
+                if hdr.file_attributes & FILE_ATTR_DIRECTORY != 0 {
+                    summary.dir_entries += 1;
+                } else {
+                    summary.file_entries += 1;
+                }
+                if hdr.file_attributes & FILE_ATTR_HIDDEN != 0 {
+                    summary.hidden_entries += 1;
+                }
+                if hdr.file_attributes & FILE_ATTR_SYSTEM != 0 {
+                    summary.system_entries += 1;
+                }
+                if hdr.file_attributes & FILE_ATTR_REPARSE != 0 {
+                    summary.reparse_entries += 1;
+                }
+                if summary.total_entries >= max_entries {
+                    break;
+                }
+                offset += hdr.record_length as usize;
+            }
+            if next_frn == enum_data.start_file_reference_number {
+                break;
+            }
+            enum_data.start_file_reference_number = next_frn;
+        }
+
+        let _ = unsafe { CloseHandle(handle) };
+        summary.used_mft = true;
+        summary.note = format!(
+            "NTFS MFT enumerated {} records ({} hidden, {} system) alongside parallel walk",
+            summary.total_entries, summary.hidden_entries, summary.system_entries
+        );
+        summary
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cancel, max_entries);
+        NtfsUsnSummary {
+            drive_letter: clean_drive,
+            used_mft: false,
+            note: "NTFS MFT enumeration is Windows-only".to_string(),
+            ..Default::default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +511,18 @@ mod tests {
         assert_eq!(sample, deserialized);
         assert_eq!(deserialized.filesystem, "exFAT");
         assert!(!deserialized.is_ntfs);
+    }
+
+    #[test]
+    fn test_enumerate_ntfs_usn_summary_handles_invalid_drive_and_cancel() {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let missing = enumerate_ntfs_usn_summary("X9:", &cancel, 1000);
+        assert!(!missing.used_mft);
+        assert!(!missing.note.is_empty());
+
+        let pre_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let c_res = enumerate_ntfs_usn_summary("C:", &pre_cancelled, 100);
+        // Either access-denied cleanly (non-admin) or cleanly bounded at 0/low records when cancelled.
+        assert!(!c_res.note.is_empty());
     }
 }

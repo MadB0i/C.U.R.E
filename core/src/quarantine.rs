@@ -198,6 +198,93 @@ pub struct ReconcileReport {
 /// [`quarantine_entry`]/[`undo_scoped`] call ("on startup" of any mutating
 /// flow). Best-effort: callers ignore the error and let the subsequent
 /// operation surface the underlying problem.
+fn strip_ads_data_suffix(s: &str) -> &str {
+    if s.len() > 6 && s[s.len() - 6..].eq_ignore_ascii_case(":$DATA") {
+        &s[..s.len() - 6]
+    } else {
+        s
+    }
+}
+
+fn parse_ads_path_str(path_str: &str) -> Option<(String, String)> {
+    let trimmed = strip_ads_data_suffix(path_str.trim());
+    let colon_idx = trimmed.rfind(':')?;
+    if colon_idx < 2 {
+        return None;
+    }
+    let last_sep = trimmed.rfind(['\\', '/']);
+    if last_sep.is_some_and(|sep| colon_idx <= sep) {
+        return None;
+    }
+    let host = trimmed[..colon_idx].trim();
+    let stream = trimmed[colon_idx + 1..].trim();
+    if host.is_empty()
+        || stream.is_empty()
+        || stream.contains(['\\', '/'])
+        || stream.eq_ignore_ascii_case("$DATA")
+    {
+        return None;
+    }
+    Some((host.to_string(), stream.to_string()))
+}
+
+fn extract_ads_target(entry: &PersistenceEntry) -> Option<(PathBuf, String, String)> {
+    let loc_trimmed = entry.location.trim();
+    let cmd_trimmed = entry.command.trim();
+    if !loc_trimmed.is_empty() && cmd_trimmed.len() > loc_trimmed.len() + 1 {
+        let split_at = loc_trimmed.len();
+        if cmd_trimmed.is_char_boundary(split_at)
+            && cmd_trimmed.as_bytes()[split_at] == b':'
+            && normalize_orphan_key(Path::new(&cmd_trimmed[..split_at]))
+                == normalize_orphan_key(Path::new(loc_trimmed))
+        {
+            let raw_stream = strip_ads_data_suffix(cmd_trimmed[split_at + 1..].trim()).trim();
+            if !raw_stream.is_empty()
+                && !raw_stream.contains(['\\', '/'])
+                && !raw_stream.eq_ignore_ascii_case("$DATA")
+            {
+                return Some((
+                    PathBuf::from(loc_trimmed),
+                    raw_stream.to_string(),
+                    format!("{loc_trimmed}:{raw_stream}"),
+                ));
+            }
+        }
+    }
+
+    let (host_str, stream_name) = parse_ads_path_str(&entry.command)?;
+    if normalize_orphan_key(Path::new(&host_str))
+        != normalize_orphan_key(Path::new(&entry.location))
+    {
+        return None;
+    }
+    Some((
+        PathBuf::from(&host_str),
+        stream_name.clone(),
+        format!("{host_str}:{stream_name}"),
+    ))
+}
+
+fn sanitize_archive_component(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn original_target_present(original_path: &Path) -> bool {
+    let s = original_path.to_string_lossy();
+    if parse_ads_path_str(&s).is_some() {
+        return fs::File::open(original_path).is_ok();
+    }
+    original_path.exists()
+}
+
 pub fn reconcile(data_dir: &Path) -> io::Result<ReconcileReport> {
     let mut report = ReconcileReport::default();
     let mut records = load_records(data_dir)?;
@@ -206,7 +293,7 @@ pub fn reconcile(data_dir: &Path) -> io::Result<ReconcileReport> {
         if !matches!(record.state, RecordState::Pending) {
             continue;
         }
-        let original_present = record.original_path.exists();
+        let original_present = original_target_present(&record.original_path);
         let copy_present = record.quarantine_path.is_file();
         if !original_present && copy_present {
             // Crash landed between move and commit: the quarantine is real
@@ -405,6 +492,145 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
     // Heal interrupted past first so stale intents never block this run.
     let _ = reconcile(data_dir);
 
+    if let Some((host_path, stream_name, full_ads_str)) = extract_ads_target(entry) {
+        if is_protected_system_file(&host_path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to modify critical operating system file: {}",
+                    host_path.display()
+                ),
+            ));
+        }
+        let host_md = fs::symlink_metadata(&host_path).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("ADS host file not found: {}: {e}", host_path.display()),
+            )
+        })?;
+        if is_reparse_point(&host_md) || !host_md.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing ADS quarantine on reparse point or non-regular host file: {}",
+                    host_path.display()
+                ),
+            ));
+        }
+
+        let ads_path = PathBuf::from(&full_ads_str);
+        let ads_bytes = fs::read(&ads_path).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("NTFS ADS stream not found or unreadable ({full_ads_str}): {e}"),
+            )
+        })?;
+
+        fs::create_dir_all(quarantine_dir(data_dir))?;
+        let host_name = host_path
+            .file_name()
+            .map(|n| sanitize_archive_component(&n.to_string_lossy()))
+            .unwrap_or_else(|| "host.bin".to_string());
+        let safe_stream = sanitize_archive_component(&stream_name);
+        let ads_archive_name = format!("{host_name}__ads_{safe_stream}");
+
+        let mut records = load_records(data_dir)?;
+        let mut archive_id = entry.id.clone();
+        let mut destination =
+            quarantine_dir(data_dir).join(format!("{}_{}", archive_id, ads_archive_name));
+        if destination.exists() {
+            if records.contains_key(&archive_id) {
+                let mut seq = 2u32;
+                loop {
+                    let candidate_id = format!("{}-{}", entry.id, seq);
+                    let candidate_dest = quarantine_dir(data_dir)
+                        .join(format!("{}_{}", candidate_id, ads_archive_name));
+                    if !records.contains_key(&candidate_id) && !candidate_dest.exists() {
+                        archive_id = candidate_id;
+                        destination = candidate_dest;
+                        break;
+                    }
+                    seq += 1;
+                }
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "quarantine slot occupied: {} (orphaned file from an interrupted run?)",
+                        destination.display()
+                    ),
+                ));
+            }
+        }
+
+        use sha2::{Digest, Sha256};
+        let file_size = Some(ads_bytes.len() as u64);
+        let sha256_hex = Some(hex_digest(&Sha256::digest(&ads_bytes)));
+
+        let record = QuarantineRecord {
+            id: archive_id,
+            name: entry.name.clone(),
+            source: "ntfs-ads".to_string(),
+            original_path: ads_path.clone(),
+            quarantine_path: destination.clone(),
+            archived_at: Utc::now(),
+            state: RecordState::Pending,
+            file_size,
+            sha256_hex,
+            security: None,
+            security_notes: vec![format!(
+                "Isolated NTFS Alternate Data Stream :{stream_name}; host file preserved intact: {}",
+                host_path.display()
+            )],
+        };
+
+        records.insert(record.id.clone(), record.clone());
+        save_records(data_dir, &records)?;
+
+        {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+                .inspect_err(|_| {
+                    let mut rec = load_records(data_dir).unwrap_or_default();
+                    rec.remove(&record.id);
+                    let _ = save_records(data_dir, &rec);
+                })?;
+            f.write_all(&ads_bytes)?;
+            f.flush()?;
+            f.sync_all()?;
+        }
+
+        if let Err(err) = fs::remove_file(&ads_path) {
+            let _ = fs::remove_file(&destination);
+            let mut rec = load_records(data_dir).unwrap_or_default();
+            rec.remove(&record.id);
+            let _ = save_records(data_dir, &rec);
+            return Err(err);
+        }
+
+        let mut committed = record.clone();
+        committed.state = RecordState::Committed;
+        let mut records = load_records(data_dir).unwrap_or_default();
+        records.insert(committed.id.clone(), committed.clone());
+        save_records(data_dir, &records)?;
+        return Ok(committed);
+    }
+
+    if entry.source == crate::model::PersistenceSource::FileHeuristic
+        && (entry.name.contains(':') || parse_ads_path_str(&entry.command).is_some())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to quarantine host file for unresolved NTFS ADS entry ({})",
+                entry.command
+            ),
+        ));
+    }
+
     let original = PathBuf::from(&entry.location);
     if is_protected_system_file(&original) {
         return Err(io::Error::new(
@@ -441,17 +667,37 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "unnamed.bin".to_string());
-    let destination = quarantine_dir(data_dir).join(format!("{}_{}", entry.id, file_name));
+    let mut records = load_records(data_dir)?;
+    let mut archive_id = entry.id.clone();
+    let mut destination = quarantine_dir(data_dir).join(format!("{}_{}", archive_id, file_name));
     if destination.exists() {
-        // Never silently overwrite a quarantine slot: a leftover here means
-        // an interrupted earlier run (see reconcile/list_orphans).
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!(
-                "quarantine slot occupied: {} (orphaned file from an interrupted run?)",
-                destination.display()
-            ),
-        ));
+        if records.contains_key(&archive_id) {
+            // Same deterministic entry ID already holds a tracked quarantine record
+            // (e.g. a previously quarantined dropper path was re-created). Assign a
+            // versioned slot instead of blocking remediation or overwriting the prior copy.
+            let mut seq = 2u32;
+            loop {
+                let candidate_id = format!("{}-{}", entry.id, seq);
+                let candidate_dest =
+                    quarantine_dir(data_dir).join(format!("{}_{}", candidate_id, file_name));
+                if !records.contains_key(&candidate_id) && !candidate_dest.exists() {
+                    archive_id = candidate_id;
+                    destination = candidate_dest;
+                    break;
+                }
+                seq += 1;
+            }
+        } else {
+            // Never silently overwrite an untracked quarantine slot: a leftover here
+            // is an orphan from an interrupted run or squatter (see reconcile/list_orphans).
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "quarantine slot occupied: {} (orphaned file from an interrupted run?)",
+                    destination.display()
+                ),
+            ));
+        }
     }
 
     let security = crate::acl::capture(&original);
@@ -459,7 +705,7 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
     let sha256_hex = crate::hash_intel::sha256_file_hex(&original);
 
     let record = QuarantineRecord {
-        id: entry.id.clone(),
+        id: archive_id,
         name: entry.name.clone(),
         source: entry.source.tag().to_string(),
         original_path: original.clone(),
@@ -474,7 +720,6 @@ pub fn quarantine_entry(data_dir: &Path, entry: &PersistenceEntry) -> io::Result
 
     // Step 1 — durable intent BEFORE touching the file. If this save fails,
     // nothing moved and nothing is recorded: return as-is.
-    let mut records = load_records(data_dir)?;
     records.insert(record.id.clone(), record.clone());
     save_records(data_dir, &records)?;
 
@@ -572,11 +817,32 @@ fn normalize_rooted(path: &Path) -> String {
 }
 
 fn under_any_root(path: &Path, roots: &[PathBuf]) -> bool {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
     let target = normalize_rooted(path);
     roots.iter().any(|root| {
+        if root
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
         let base = normalize_rooted(root).trim_end_matches('/').to_string() + "/";
         target.starts_with(&base)
     })
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
 }
 
 fn restore(record: &QuarantineRecord) -> io::Result<Vec<String>> {
@@ -588,6 +854,67 @@ fn restore(record: &QuarantineRecord) -> io::Result<Vec<String>> {
                 record.quarantine_path.display()
             ),
         ));
+    }
+    let original_str = record.original_path.to_string_lossy();
+    if let Some((host_str, stream_name)) = parse_ads_path_str(&original_str) {
+        let host_path = Path::new(&host_str);
+        let host_md = fs::symlink_metadata(host_path).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("cannot restore NTFS ADS because host file is missing ({host_str}): {e}"),
+            )
+        })?;
+        if is_reparse_point(&host_md) || !host_md.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("refusing ADS restore onto symlink or non-regular host file: {host_str}"),
+            ));
+        }
+        if fs::File::open(&record.original_path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "original ADS stream already exists: {}",
+                    record.original_path.display()
+                ),
+            ));
+        }
+        if let Some(size) = record.file_size {
+            let actual = fs::metadata(&record.quarantine_path)?.len();
+            if actual != size {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "quarantined ADS file changed since archival (size {actual} != {size}); refusing restore"
+                    ),
+                ));
+            }
+        }
+        if let Some(expected) = record.sha256_hex.as_deref() {
+            let actual = crate::hash_intel::sha256_file_hex(&record.quarantine_path);
+            if actual.as_deref() != Some(expected) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "quarantined ADS file changed since archival (hash mismatch); refusing restore",
+                ));
+            }
+        }
+        let payload = fs::read(&record.quarantine_path)?;
+        {
+            use std::io::Write;
+            let mut out = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&record.original_path)?;
+            out.write_all(&payload)?;
+            out.flush()?;
+            out.sync_data()?;
+        }
+        fs::remove_file(&record.quarantine_path)?;
+        return Ok(vec![format!(
+            "Restored NTFS Alternate Data Stream :{stream_name} onto host file {host_str}"
+        )]);
     }
     if fs::symlink_metadata(&record.original_path).is_ok() {
         return Err(io::Error::new(
@@ -660,6 +987,66 @@ fn restore(record: &QuarantineRecord) -> io::Result<Vec<String>> {
         ),
     }
     Ok(notes)
+}
+
+/// Permanently remove an item that is ALREADY safely archived in quarantine.
+///
+/// Never deletes arbitrary paths on disk: verifies the record is `Committed`
+/// and that `quarantine_path` lives directly under `data_dir/quarantine/` and
+/// is not a reparse point before removing the archived payload and updating
+/// `records.json`.
+pub fn delete_quarantined(data_dir: &Path, id: &str) -> io::Result<QuarantineRecord> {
+    let _ = reconcile(data_dir);
+
+    let mut records = load_records(data_dir)?;
+    let Some(record) = records.remove(id) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no quarantine record for id {id}"),
+        ));
+    };
+    if !matches!(record.state, RecordState::Committed) {
+        records.insert(record.id.clone(), record);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("quarantine record for id {id} is not committed"),
+        ));
+    }
+
+    let q_dir = quarantine_dir(data_dir);
+    let q_dir_norm = normalize_rooted(&q_dir).trim_end_matches('/').to_string() + "/";
+    let target_norm = normalize_rooted(&record.quarantine_path);
+    if !target_norm.starts_with(&q_dir_norm) {
+        records.insert(record.id.clone(), record);
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to delete path outside the quarantine directory",
+        ));
+    }
+
+    if let Ok(md) = fs::symlink_metadata(&record.quarantine_path) {
+        if is_reparse_point(&md) {
+            records.insert(record.id.clone(), record);
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to delete symlink or reparse point inside quarantine",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let mut perms = md.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(&record.quarantine_path, perms);
+        }
+        if let Err(err) = fs::remove_file(&record.quarantine_path) {
+            records.insert(record.id.clone(), record);
+            return Err(err);
+        }
+    }
+
+    save_records(data_dir, &records)?;
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -1228,5 +1615,202 @@ mod tests {
         let rec = quarantine_entry(data.path(), &entry).expect("quarantine should succeed");
         assert!(!malware_file.exists());
         assert!(rec.quarantine_path.exists());
+    }
+
+    #[test]
+    fn delete_quarantined_removes_archived_file_and_record() {
+        let data = tempdir().unwrap();
+        let user_land = tempdir().unwrap();
+        let (entry, original) = setup_entry(user_land.path(), "dropper.ps1");
+
+        let rec = quarantine_entry(data.path(), &entry).unwrap();
+        assert!(!original.exists());
+        assert!(rec.quarantine_path.is_file());
+
+        let deleted = delete_quarantined(data.path(), &entry.id).unwrap();
+        assert_eq!(deleted.id, entry.id);
+        assert!(!rec.quarantine_path.exists());
+        assert!(list_records(data.path()).is_empty());
+
+        let err = delete_quarantined(data.path(), &entry.id).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn re_quarantining_redropped_path_allocates_versioned_slot() {
+        let user_land = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let (entry, original) = setup_entry(user_land.path(), "dropper.bat");
+
+        let first = quarantine_entry(data.path(), &entry).unwrap();
+        assert_eq!(first.id, entry.id);
+
+        // Simulate the same malicious path being re-dropped while the first
+        // archived copy is still safely held inside quarantine.
+        fs::write(&original, b"second payload").unwrap();
+        let second = quarantine_entry(data.path(), &entry).unwrap();
+        assert_ne!(second.id, first.id);
+        assert!(second.id.starts_with(&format!("{}-", entry.id)));
+        assert!(first.quarantine_path.is_file());
+        assert!(second.quarantine_path.is_file());
+        assert_eq!(fs::read(&first.quarantine_path).unwrap(), payload());
+        assert_eq!(
+            fs::read(&second.quarantine_path).unwrap(),
+            b"second payload"
+        );
+    }
+
+    #[test]
+    fn parse_ads_path_distinguishes_drive_letters_from_streams() {
+        assert_eq!(parse_ads_path_str(r"C:\Temp\doc.txt"), None);
+        assert_eq!(parse_ads_path_str(r"C:\Temp\doc.txt:"), None);
+        assert_eq!(parse_ads_path_str(r"C:\Temp\doc.txt:$DATA"), None);
+        assert_eq!(
+            parse_ads_path_str(r"C:\Temp\doc.txt:hidden_dropper"),
+            Some((r"C:\Temp\doc.txt".to_string(), "hidden_dropper".to_string()))
+        );
+        assert_eq!(
+            parse_ads_path_str(r"C:\Temp\doc.txt:hidden_dropper:$DATA"),
+            Some((r"C:\Temp\doc.txt".to_string(), "hidden_dropper".to_string()))
+        );
+        assert_eq!(
+            parse_ads_path_str(r"C:\Temp\doc.txt:hidden_dropper:$data"),
+            Some((r"C:\Temp\doc.txt".to_string(), "hidden_dropper".to_string()))
+        );
+    }
+
+    #[test]
+    fn extract_ads_target_handles_data_suffix_and_refuses_host_fallback() {
+        let user_land = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let host = user_land.path().join("notes.txt");
+        fs::write(&host, b"keep-host").unwrap();
+
+        let ads_with_suffix = PersistenceEntry {
+            id: "ads-suffix-1".to_string(),
+            name: "notes.txt:hidden.ps1".to_string(),
+            location: host.to_string_lossy().into_owned(),
+            command: format!("{}:hidden.ps1:$DATA", host.to_string_lossy()),
+            source: PersistenceSource::FileHeuristic,
+            arguments: None,
+        };
+        let extracted = extract_ads_target(&ads_with_suffix).expect("must strip :$DATA");
+        assert_eq!(extracted.0, host);
+        assert_eq!(extracted.1, "hidden.ps1");
+
+        let mismatched = PersistenceEntry {
+            id: "ads-mismatch".to_string(),
+            name: "notes.txt:evil.ps1".to_string(),
+            location: host.to_string_lossy().into_owned(),
+            command: format!(
+                "{}:evil.ps1",
+                user_land.path().join("other.txt").to_string_lossy()
+            ),
+            source: PersistenceSource::FileHeuristic,
+            arguments: None,
+        };
+        let err = quarantine_entry(data.path(), &mismatched).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            host.is_file(),
+            "host file must never be quarantined on unresolved ADS"
+        );
+    }
+
+    #[test]
+    fn undo_scoped_rejects_parent_dir_traversal() {
+        let data = tempdir().unwrap();
+        let allowed_root = tempdir().unwrap();
+        let traversal = allowed_root
+            .path()
+            .join("..")
+            .join("..")
+            .join("Windows")
+            .join("System32")
+            .join("evil.dll");
+        assert!(!under_any_root(
+            &traversal,
+            &[allowed_root.path().to_path_buf()]
+        ));
+
+        let fake_q = quarantine_dir(data.path()).join("trav_evil.dll");
+        fs::create_dir_all(fake_q.parent().unwrap()).unwrap();
+        fs::write(&fake_q, b"payload").unwrap();
+        let mut records = Records::new();
+        records.insert(
+            "trav-1".to_string(),
+            QuarantineRecord {
+                id: "trav-1".to_string(),
+                name: "evil.dll".to_string(),
+                source: "startup-folder".to_string(),
+                original_path: traversal,
+                quarantine_path: fake_q,
+                archived_at: chrono::Utc::now(),
+                state: RecordState::Committed,
+                file_size: None,
+                sha256_hex: None,
+                security: None,
+                security_notes: Vec::new(),
+            },
+        );
+        save_records(data.path(), &records).unwrap();
+        let err = undo_scoped(
+            data.path(),
+            "trav-1",
+            Some(&[allowed_root.path().to_path_buf()]),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quarantine_ads_isolates_stream_only_preserving_host_file_and_undo_restores() {
+        let user_land = tempdir().unwrap();
+        let data = tempdir().unwrap();
+        let host = user_land.path().join("important_invoice.txt");
+        let host_content = b"Legitimate invoice document - do not lose!";
+        fs::write(&host, host_content).unwrap();
+
+        let ads_path = format!("{}:evil_cradle.ps1", host.to_string_lossy());
+        let ads_payload = b"powershell -WindowStyle Hidden -EncodedCommand SGVsbG8=";
+        fs::write(&ads_path, ads_payload).unwrap();
+
+        let entry = PersistenceEntry {
+            id: "ads-safety-test-1".to_string(),
+            name: "important_invoice.txt:evil_cradle.ps1".to_string(),
+            location: host.to_string_lossy().into_owned(),
+            command: ads_path.clone(),
+            source: PersistenceSource::FileHeuristic,
+            arguments: None,
+        };
+
+        let rec = quarantine_entry(data.path(), &entry).expect("ADS quarantine must succeed");
+        assert_eq!(rec.source, "ntfs-ads");
+        assert!(rec
+            .security_notes
+            .iter()
+            .any(|n| n.contains("host file preserved intact")));
+
+        // Host file MUST remain completely intact!
+        assert!(
+            host.is_file(),
+            "host file was collateralized during ADS quarantine!"
+        );
+        assert_eq!(fs::read(&host).unwrap(), host_content);
+
+        // Stream MUST be gone from NTFS while archived safely in quarantine!
+        assert!(fs::File::open(&ads_path).is_err());
+        assert!(rec.quarantine_path.is_file());
+        assert_eq!(fs::read(&rec.quarantine_path).unwrap(), ads_payload);
+
+        // Undo MUST restore only the stream onto the intact host file
+        let restored = undo(data.path(), &entry.id).expect("ADS undo must succeed");
+        assert!(restored
+            .security_notes
+            .iter()
+            .any(|n| n.contains("Restored NTFS Alternate Data Stream")));
+        assert_eq!(fs::read(&ads_path).unwrap(), ads_payload);
+        assert_eq!(fs::read(&host).unwrap(), host_content);
     }
 }

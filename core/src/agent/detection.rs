@@ -517,6 +517,79 @@ pub fn identity_for(path: &str) -> ExecutableIdentity {
     verify_process_identity(AgentKind::OpenCode, path)
 }
 
+pub fn is_interpreter_host(exe_name: &str) -> bool {
+    let base = exe_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(exe_name)
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "node"
+            | "node.exe"
+            | "python"
+            | "python.exe"
+            | "pythonw"
+            | "pythonw.exe"
+            | "bun"
+            | "bun.exe"
+            | "deno"
+            | "deno.exe"
+            | "uv"
+            | "uv.exe"
+            | "uvx"
+            | "uvx.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "powershell"
+            | "powershell.exe"
+    )
+}
+
+pub fn detect_agent_from_command_line(exe_name: &str, cmd_line: &str) -> Option<AgentKind> {
+    if !is_interpreter_host(exe_name) {
+        return None;
+    }
+    let lower = cmd_line.to_ascii_lowercase();
+    if lower.contains("@anthropic-ai/claude-code")
+        || lower.contains("claude-code")
+        || lower.contains("\\claude\\")
+        || lower.contains("/claude/")
+    {
+        return Some(AgentKind::Claude);
+    }
+    if lower.contains("@openai/codex")
+        || lower.contains("\\codex\\")
+        || lower.contains("/codex/")
+        || lower.contains("codex.js")
+    {
+        return Some(AgentKind::Codex);
+    }
+    if lower.contains("opencode-ai")
+        || lower.contains("\\opencode\\")
+        || lower.contains("/opencode/")
+    {
+        return Some(AgentKind::OpenCode);
+    }
+    if lower.contains("aider-chat") || lower.contains("\\aider\\") || lower.contains("-m aider") {
+        return Some(AgentKind::Aider);
+    }
+    if lower.contains("@google/gemini-cli") || lower.contains("gemini-cli") {
+        return Some(AgentKind::GeminiCli);
+    }
+    if lower.contains("ollama serve") {
+        return Some(AgentKind::Ollama);
+    }
+    if lower.contains("saoudrizwan.claude-dev") || lower.contains("\\cline\\") {
+        return Some(AgentKind::Cline);
+    }
+    if lower.contains("continue.continue") || lower.contains("\\.continue\\") {
+        return Some(AgentKind::Continue);
+    }
+    None
+}
+
 /// Snapshot the supported agent processes. Read-only; never opens a process
 /// for anything but path and creation-time queries.
 #[cfg(windows)]
@@ -562,6 +635,15 @@ pub fn enumerate_agent_processes() -> Vec<DetectedAgentProcess> {
         return results;
     }
 
+    struct RawCandidate {
+        pid: u32,
+        parent_pid: Option<u32>,
+        name: String,
+        direct_kind: Option<AgentKind>,
+    }
+    let mut candidates: Vec<RawCandidate> = Vec::new();
+    let mut cmd_requests: Vec<(u32, String)> = Vec::new();
+
     loop {
         let pid = entry.th32ProcessID;
         let parent_pid = if entry.th32ParentProcessID != 0 {
@@ -578,81 +660,127 @@ pub fn enumerate_agent_processes() -> Vec<DetectedAgentProcess> {
                 .collect::<Vec<u16>>(),
         );
 
-        if let Some(kind) = AgentKind::from_executable_name(&name) {
-            let mut exe_path = String::new();
-            let mut started_unix = None;
-            let mut memory_usage_bytes = None;
-            let mut access_denied = false;
-            // SAFETY: OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION is safe and read-only.
-            unsafe {
-                match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                    Ok(handle) => {
-                        let mut buf = [0u16; 1024];
-                        let mut size = buf.len() as u32;
-                        if QueryFullProcessImageNameW(
-                            handle,
-                            PROCESS_NAME_WIN32,
-                            windows::core::PWSTR(buf.as_mut_ptr()),
-                            &mut size,
-                        )
+        let direct_kind = AgentKind::from_executable_name(&name);
+        if direct_kind.is_some() || is_interpreter_host(&name) {
+            cmd_requests.push((pid, name.clone()));
+            candidates.push(RawCandidate {
+                pid,
+                parent_pid,
+                name,
+                direct_kind,
+            });
+        }
+
+        // SAFETY: Process32NextW safely iterates through the snapshot.
+        if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+            break;
+        }
+    }
+
+    // SAFETY: Closing open snapshot handle.
+    let _ = unsafe { CloseHandle(snapshot) };
+
+    let cmd_map = crate::incident::fetch_command_lines(&cmd_requests);
+
+    for cand in candidates {
+        let raw_cmd = cmd_map.get(&cand.pid).map(String::as_str);
+        let (kind, matched_via_cmd) = match cand.direct_kind {
+            Some(k) => (k, false),
+            None => match raw_cmd.and_then(|c| detect_agent_from_command_line(&cand.name, c)) {
+                Some(k) => (k, true),
+                None => continue,
+            },
+        };
+        let pid = cand.pid;
+        let parent_pid = cand.parent_pid;
+        let name = cand.name;
+        let masked_cmd = raw_cmd.map(mask_command_line);
+
+        let mut exe_path = String::new();
+        let mut started_unix = None;
+        let mut memory_usage_bytes = None;
+        let mut access_denied = false;
+        // SAFETY: OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION is safe and read-only.
+        unsafe {
+            match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(handle) => {
+                    let mut buf = [0u16; 1024];
+                    let mut size = buf.len() as u32;
+                    if QueryFullProcessImageNameW(
+                        handle,
+                        PROCESS_NAME_WIN32,
+                        windows::core::PWSTR(buf.as_mut_ptr()),
+                        &mut size,
+                    )
+                    .is_ok()
+                    {
+                        exe_path = String::from_utf16_lossy(&buf[..size as usize]).to_string();
+                    }
+
+                    let mut creation = FILETIME::default();
+                    let mut exit = FILETIME::default();
+                    let mut kernel = FILETIME::default();
+                    let mut user = FILETIME::default();
+                    if GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
                         .is_ok()
-                        {
-                            exe_path = String::from_utf16_lossy(&buf[..size as usize]).to_string();
+                    {
+                        let ticks = (u64::from(creation.dwHighDateTime) << 32)
+                            | u64::from(creation.dwLowDateTime);
+                        if ticks >= 116_444_736_000_000_000 {
+                            started_unix = Some((ticks - 116_444_736_000_000_000) / 10_000_000);
                         }
-
-                        let mut creation = FILETIME::default();
-                        let mut exit = FILETIME::default();
-                        let mut kernel = FILETIME::default();
-                        let mut user = FILETIME::default();
-                        if GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
-                            .is_ok()
-                        {
-                            let ticks = (u64::from(creation.dwHighDateTime) << 32)
-                                | u64::from(creation.dwLowDateTime);
-                            if ticks >= 116_444_736_000_000_000 {
-                                started_unix = Some((ticks - 116_444_736_000_000_000) / 10_000_000);
-                            }
-                        }
-
-                        // Working set (resource usage) — read-only observation.
-                        use windows::Win32::System::ProcessStatus::{
-                            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-                        };
-                        let mut pmc = PROCESS_MEMORY_COUNTERS {
-                            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-                            ..Default::default()
-                        };
-                        if GetProcessMemoryInfo(handle, &mut pmc, pmc.cb).is_ok() {
-                            memory_usage_bytes = Some(pmc.WorkingSetSize as u64);
-                        }
-                        let _ = CloseHandle(handle);
                     }
-                    Err(_) => {
-                        access_denied = true;
+
+                    // Working set (resource usage) — read-only observation.
+                    use windows::Win32::System::ProcessStatus::{
+                        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+                    };
+                    let mut pmc = PROCESS_MEMORY_COUNTERS {
+                        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                        ..Default::default()
+                    };
+                    if GetProcessMemoryInfo(handle, &mut pmc, pmc.cb).is_ok() {
+                        memory_usage_bytes = Some(pmc.WorkingSetSize as u64);
                     }
+                    let _ = CloseHandle(handle);
+                }
+                Err(_) => {
+                    access_denied = true;
                 }
             }
+        }
 
-            // Kernel-level fallback from NtQuerySystemInformation if user-mode handle was denied
-            if memory_usage_bytes.is_none() {
-                if let Some(kinfo) = kernel_map.get(&pid) {
-                    if kinfo.working_set_bytes > 0 {
-                        memory_usage_bytes = Some(kinfo.working_set_bytes);
-                    }
+        // Kernel-level fallback from NtQuerySystemInformation if user-mode handle was denied
+        if memory_usage_bytes.is_none() {
+            if let Some(kinfo) = kernel_map.get(&pid) {
+                if kinfo.working_set_bytes > 0 {
+                    memory_usage_bytes = Some(kinfo.working_set_bytes);
                 }
             }
+        }
 
-            let category = kind.category();
-            let is_model_server = kind.is_model_server();
-            let has_windows = super::session::process_has_windows(pid);
-            let identity = if access_denied {
-                ExecutableIdentity::AccessDenied
-            } else {
-                *identity_cache
-                    .entry((kind, exe_path.clone()))
-                    .or_insert_with(|| verify_process_identity(kind, &exe_path))
-            };
-            let evidence = match identity {
+        let category = kind.category();
+        let is_model_server = kind.is_model_server();
+        let has_windows = super::session::process_has_windows(pid);
+        let identity = if access_denied {
+            ExecutableIdentity::AccessDenied
+        } else if matched_via_cmd {
+            ExecutableIdentity::Unverified
+        } else {
+            *identity_cache
+                .entry((kind, exe_path.clone()))
+                .or_insert_with(|| verify_process_identity(kind, &exe_path))
+        };
+        let evidence = if matched_via_cmd {
+            format!(
+                "Process PID {} host '{}' matched {} command-line pattern: {}",
+                pid,
+                name,
+                kind.label(),
+                masked_cmd.as_deref().unwrap_or("<unavailable>")
+            )
+        } else {
+            match identity {
                 ExecutableIdentity::Verified => format!(
                     "Process PID {} named '{}' matches verified image pattern and digital signature for {}.",
                     pid,
@@ -690,48 +818,41 @@ pub fn enumerate_agent_processes() -> Vec<DetectedAgentProcess> {
                     "Process PID {} named '{}' previously referenced path '{}' which is no longer on disk.",
                     pid, name, exe_path
                 ),
-            };
-            let confidence = identity.confidence_label().to_string();
-            let limitations = if is_model_server {
-                "Model server process only; indicates available local inference, not active autonomous execution."
-            } else if identity == ExecutableIdentity::SuspectMismatch {
-                "Binary metadata conflicts with claimed tool identity. Do NOT treat as genuine AI agent."
-            } else if identity == ExecutableIdentity::Unverified {
-                "Unverified executable identity. An executable was renamed, unsigned, or launched from an unverified path. Presence of this process does not prove it is the genuine AI tool."
-            } else if identity == ExecutableIdentity::AccessDenied {
-                "Process query access denied. Cannot verify executable path or Authenticode signature."
-            } else {
-                "Running process does not prove active generation, task execution, or session history."
             }
-            .to_string();
-
-            results.push(DetectedAgentProcess {
-                kind,
-                category,
-                pid,
-                parent_pid,
-                name,
-                identity,
-                exe_path,
-                command_line: None,
-                started_unix,
-                memory_usage_bytes,
-                has_windows,
-                evidence,
-                confidence,
-                limitations,
-                is_model_server,
-            });
+        };
+        let confidence = identity.confidence_label().to_string();
+        let limitations = if is_model_server {
+            "Model server process only; indicates available local inference, not active autonomous execution."
+        } else if identity == ExecutableIdentity::SuspectMismatch {
+            "Binary metadata conflicts with claimed tool identity. Do NOT treat as genuine AI agent."
+        } else if identity == ExecutableIdentity::Unverified {
+            "Unverified executable identity. An executable was renamed, unsigned, or launched from an unverified path. Presence of this process does not prove it is the genuine AI tool."
+        } else if identity == ExecutableIdentity::AccessDenied {
+            "Process query access denied. Cannot verify executable path or Authenticode signature."
+        } else {
+            "Running process does not prove active generation, task execution, or session history."
         }
+        .to_string();
 
-        // SAFETY: Process32NextW safely iterates through the snapshot.
-        if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
-            break;
-        }
+        results.push(DetectedAgentProcess {
+            kind,
+            category,
+            pid,
+            parent_pid,
+            name,
+            identity,
+            exe_path,
+            command_line: masked_cmd,
+            started_unix,
+            memory_usage_bytes,
+            has_windows,
+            evidence,
+            confidence,
+            limitations,
+            is_model_server,
+        });
     }
 
-    // SAFETY: Closing open snapshot handle.
-    let _ = unsafe { CloseHandle(snapshot) };
     results.sort_by_key(|p| (p.kind.id(), p.pid));
     results
 }
@@ -968,6 +1089,32 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn command_line_detection_recognizes_agent_wrappers_and_skips_benign_node() {
+        assert_eq!(
+            detect_agent_from_command_line(
+                "node.exe",
+                r#"node "C:\npm\@anthropic-ai\claude-code\cli.js" --resume"#
+            ),
+            Some(AgentKind::Claude)
+        );
+        assert_eq!(
+            detect_agent_from_command_line(
+                "node.exe",
+                r#"node "C:\npm\@openai\codex\bin\codex.js""#
+            ),
+            Some(AgentKind::Codex)
+        );
+        assert_eq!(
+            detect_agent_from_command_line("node.exe", r#"node C:\app\web-server.js"#),
+            None
+        );
+        assert_eq!(
+            detect_agent_from_command_line("explorer.exe", r#"claude-code"#),
+            None
+        );
     }
 
     #[test]

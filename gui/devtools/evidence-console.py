@@ -28,17 +28,20 @@ checks = []
 
 
 def companion_running(page):
-    """Animations still running inside a companion stage.
+    """Animations still running inside the Cyber-Cat companion stage.
 
-    The check is scoped to the companion on purpose: a colour transition on a
-    navigation icon is the interface settling, not a loop that failed to stop.
+    The check is scoped to #vr-cat-companion / .cyber-cat (and any legacy
+    .luma-stage) on purpose: a colour transition on a navigation icon is the
+    interface settling, not a loop that failed to stop.
     """
     return page.evaluate("""() => {
-        const stages = [...document.querySelectorAll('.luma-stage')];
+        const stages = [
+            ...document.querySelectorAll('#vr-cat-companion, .cyber-cat, .luma-stage')
+        ];
         return document.getAnimations()
             .filter((a) => a.playState === 'running')
             .filter((a) => a.effect && a.effect.target &&
-                            stages.some((s) => s.contains(a.effect.target)))
+                            stages.some((s) => s === a.effect.target || s.contains(a.effect.target)))
             .length;
     }""")
 
@@ -317,6 +320,21 @@ def core_flow(browser, size=(900, 600), reduced=False, capture=False, video=Fals
           "primary destinations are icon and title only")
     check(page.locator("#xray-canvas").count() == 1, "system x-ray canvas present")
     check(page.locator("#vr-cat-stage").count() == 1, "cyber-cat companion stage present")
+    if reduced:
+        check(page.locator("#vr-cat-companion .cyber-cat").count() == 1,
+              "cyber-cat companion svg mounted under reduced-motion: reduce")
+        check(companion_running(page) == 0,
+              "cyber-cat idle animations stopped under reduced-motion: reduce")
+        page.evaluate("""() => {
+            const host = document.getElementById('vr-cat-companion');
+            if (window.CureCat && host) window.CureCat.setState(host, 'scanning');
+        }""")
+        check(companion_running(page) == 0,
+              "cyber-cat scanning animations stopped under reduced-motion: reduce")
+        page.evaluate("""() => {
+            const host = document.getElementById('vr-cat-companion');
+            if (window.CureCat && host) window.CureCat.setState(host, 'idle');
+        }""")
     keyboard(page)
     shot(page, SHOTS / ("scan-reduced.png" if reduced else "scan.png"))
     layout(page, "scan " + str(size))

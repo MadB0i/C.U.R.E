@@ -70,12 +70,35 @@
     }
   }
 
+  function focusInsideOverlay() {
+    if (!els.overlay || els.overlay.classList.contains("hidden")) return;
+    const candidates = [
+      document.getElementById("mb-confirm-go"),
+      document.getElementById("mb-target-input"),
+      document.getElementById("mb-confirm-cancel"),
+      document.getElementById("mb-run-cancel"),
+      document.getElementById("mb-done-finish"),
+      document.getElementById("mb-error-close"),
+    ];
+    for (const el of candidates) {
+      if (el && !el.disabled && !el.classList.contains("hidden") && el.offsetParent !== null) {
+        el.focus();
+        return;
+      }
+    }
+    const panel = els.overlay.querySelector(".mb-panel");
+    if (panel) {
+      panel.setAttribute("tabindex", "-1");
+      panel.focus();
+    }
+  }
+
   function openOverlay() {
     if (els.overlay) {
+      els.overlay.classList.remove("is-closing");
       els.overlay.classList.remove("hidden");
       setOculusState("idle", "SENTINEL OCULUS · SUPERVISING CONDUIT");
-      const go = document.getElementById("mb-confirm-go");
-      if (go && !go.classList.contains("hidden")) go.focus();
+      focusInsideOverlay();
     }
   }
 
@@ -87,7 +110,15 @@
       } catch (_) {}
       progressUnlisten = null;
     }
-    if (els.overlay) els.overlay.classList.add("hidden");
+    if (els.overlay && !els.overlay.classList.contains("hidden")) {
+      els.overlay.classList.add("is-closing");
+      setTimeout(() => {
+        if (els.overlay) {
+          els.overlay.classList.remove("is-closing");
+          els.overlay.classList.add("hidden");
+        }
+      }, 170);
+    }
     if (opener) {
       opener.focus();
       opener = null;
@@ -126,8 +157,18 @@
 
   function setOculusState(state, badgeText) {
     const oculusStage = document.getElementById("mb-oculus-stage");
+    const sensorStage = document.getElementById("sm-sensor-stage");
     const oculusText = document.getElementById("mb-oculus-text");
     const conduitVisual = document.getElementById("mb-transfer-visual");
+    if (sensorStage) {
+      sensorStage.classList.remove("is-verifying", "is-cleaning", "is-done");
+      if (state === "verifying") sensorStage.classList.add("is-transferring", "is-verifying");
+      else if (state === "cleaning") sensorStage.classList.add("is-transferring", "is-cleaning");
+      else if (state === "done") {
+        sensorStage.classList.remove("is-transferring");
+        sensorStage.classList.add("is-complete", "is-done");
+      }
+    }
     if (!oculusStage) return;
     oculusStage.classList.remove("is-idle", "is-transferring", "is-verifying", "is-cleaning", "is-done");
     if (conduitVisual) conduitVisual.classList.remove("is-transferring", "is-verifying", "is-cleaning", "is-done");
@@ -142,10 +183,11 @@
 
   /* ---------- the one-click flow ------------------------------------- */
 
-  async function start(prefilterIds) {
+  async function start(prefilterIds, opts) {
     if (running) return;
     grab();
     opener = document.activeElement;
+    const bytesMap = (opts && opts.bytesMap) || {};
     show("mb-confirm-body");
     if (els.confirmGo) {
       els.confirmGo.disabled = true;
@@ -196,13 +238,14 @@
       if (!candidates.length) {
         for (const reqPath of prefilterIds) {
           const targetDrive = target ? target.drive_letter : (status.recommended_target_drive || "D:");
+          const driveRoot = targetDrive.replace(/[\\/]+$/, "");
           const folderName = reqPath.split(/[\\/]/).filter(Boolean).pop() || "Folder";
           candidates.push({
             id: reqPath,
             name: folderName,
             source_path: reqPath,
-            suggested_target_path: targetDrive + "\\CURE_Relocated\\" + folderName,
-            size_bytes: 0,
+            suggested_target_path: driveRoot + "\\CURE_Relocated\\" + folderName,
+            size_bytes: Number(bytesMap[reqPath] || 0),
             safety: "safe",
             category: "Custom Storage",
             why_candidate: "User-selected folder for cross-volume relocation.",
@@ -262,8 +305,7 @@
         leftWrap.appendChild(name);
         if (c.category || c.safety === "caution" || c.is_onedrive) {
           const sub = document.createElement("span");
-          sub.style.fontSize = "11px";
-          sub.style.color = "#94a3b8";
+          sub.className = "mb-item-sub";
           sub.textContent = c.is_onedrive ? "OneDrive Synced Folder" : (c.category || "Relocation Candidate");
           leftWrap.appendChild(sub);
         }
@@ -276,9 +318,11 @@
     }
 
     const targetDriveLetter = target ? target.drive_letter : (status.recommended_target_drive || "D:");
-    const targetClean = targetDriveLetter.replace(/\\+$/, "");
-    const defaultFolder = targetClean + "\\CURE_Relocated";
-    const sourceLabel = source ? "drive " + source.drive_letter : "drive C:";
+    const targetClean = targetDriveLetter.replace(/[\\/]+$/, "");
+    const targetCode = targetClean.replace(/:+$/, "");
+    const targetDriveColon = targetCode + ":";
+    const defaultFolder = targetDriveColon + "\\CURE_Relocated";
+    const sourceLabel = source ? "drive " + source.drive_letter.replace(/:+$/, "") + ":" : "drive C:";
 
     // Target Destination Folder Controls
     const destInput = document.getElementById("mb-target-input");
@@ -287,8 +331,8 @@
     const destChips = document.getElementById("mb-target-quick-chips");
     const btnBrowse = document.getElementById("mb-btn-browse");
 
-    if (destLabelText) destLabelText.textContent = "DESTINATION FOLDER ON DRIVE " + targetClean + ":";
-    if (destHint) destHint.textContent = "Drive " + targetClean + (target ? " (" + formatBytes(target.free_bytes) + " free)" : "");
+    if (destLabelText) destLabelText.textContent = "DESTINATION FOLDER ON DRIVE " + targetDriveColon;
+    if (destHint) destHint.textContent = "Drive " + targetDriveColon + (target ? " (" + formatBytes(target.free_bytes) + " free)" : "");
     if (destInput) destInput.value = defaultFolder;
 
     function applyDestinationFolder(folderPath, updateInputField = true) {
@@ -331,9 +375,9 @@
       const chip1 = destChips.children[1];
       const chip2 = destChips.children[2];
       const chip3 = destChips.children[3];
-      if (chip1) { chip1.dataset.folder = defaultFolder; chip1.textContent = "📁 " + defaultFolder; chip1.classList.add("is-active"); }
-      if (chip2) { chip2.dataset.folder = targetClean + "\\Data"; chip2.textContent = "📁 " + targetClean + "\\Data"; chip2.classList.remove("is-active"); }
-      if (chip3) { chip3.dataset.folder = targetClean + "\\"; chip3.textContent = "📁 " + targetClean + "\\ (Drive Root)"; chip3.classList.remove("is-active"); }
+      if (chip1) { chip1.dataset.folder = defaultFolder; chip1.textContent = defaultFolder; chip1.classList.add("is-active"); }
+      if (chip2) { chip2.dataset.folder = targetDriveColon + "\\Data"; chip2.textContent = targetDriveColon + "\\Data"; chip2.classList.remove("is-active"); }
+      if (chip3) { chip3.dataset.folder = targetDriveColon + "\\"; chip3.textContent = targetDriveColon + "\\ (Root)"; chip3.classList.remove("is-active"); }
 
       destChips.querySelectorAll(".mb-chip").forEach(function (chip) {
         chip.onclick = function () {
@@ -517,6 +561,7 @@
           targetPath: cand.suggested_target_path,
           sourceDrive: "C:",
           targetDrive: pendingPlan.targetDrive,
+          sizeBytes: cand.size_bytes || 0,
         });
         copyStep.done(formatBytes(receipt.total_bytes_copied || cand.size_bytes || 0) + " copied, checksums match");
       } catch (err) {
@@ -691,14 +736,29 @@
       (a, r) => a + ((r.cleanup && r.cleanup.actual_bytes_freed) || 0),
       0,
     );
+    const firstTargetPath =
+      (results[0] &&
+        results[0].receipt &&
+        results[0].receipt.items &&
+        results[0].receipt.items[0] &&
+        results[0].receipt.items[0].target_path) ||
+      "";
+    const destDriveMatch = String(firstTargetPath).match(/^([A-Za-z]):/);
+    const destCode = destDriveMatch
+      ? destDriveMatch[1].toUpperCase()
+      : String(pendingPlan.targetDrive || "D").replace(/:+$/, "").toUpperCase();
+    const srcDriveMatch = String(
+      (results[0] && results[0].candidate && results[0].candidate.source_path) || "",
+    ).match(/^([A-Za-z]):/);
+    const srcCode = srcDriveMatch ? srcDriveMatch[1].toUpperCase() : "C";
     if (els.doneText) {
       els.doneText.textContent =
-        "All moved and verified. " +
+        "All moved and verified (" +
         formatBytes(totalBytes) +
-        " now lives on drive " +
-        pendingPlan.targetDrive +
-        "." +
-        (freed > 0 ? " I also freed " + formatBytes(freed) + " on C:." : "");
+        " relocated to drive " +
+        destCode +
+        ")." +
+        (freed > 0 ? " Freed " + formatBytes(freed) + " on drive " + srcCode + "." : "");
     }
     if (els.doneDetail) {
       els.doneDetail.textContent = "";
@@ -851,10 +911,33 @@
       });
     }
     document.addEventListener("keydown", function (ev) {
-      if (ev.key !== "Escape" || !els.overlay || els.overlay.classList.contains("hidden")) return;
-      if (running) return; // never abandon a running move
-      pendingPlan = null;
-      closeOverlay();
+      if (!els.overlay || els.overlay.classList.contains("hidden")) return;
+      if (ev.key === "Escape") {
+        if (running) return; // never abandon a running move
+        pendingPlan = null;
+        closeOverlay();
+        return;
+      }
+      if (ev.key === "Tab") {
+        const focusables = Array.from(
+          els.overlay.querySelectorAll(
+            'button:not([disabled]):not(.hidden), input:not([disabled]):not(.hidden), [tabindex]:not([tabindex="-1"])'
+          ),
+        ).filter((el) => el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (!els.overlay.contains(document.activeElement)) {
+          ev.preventDefault();
+          first.focus();
+        } else if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
     });
     // Entry points are wired in wireEntries() once the DOM is ready.
   }

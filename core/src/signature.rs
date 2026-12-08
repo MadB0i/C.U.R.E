@@ -26,8 +26,14 @@
 //! never touches the network; chains whose revocation data is not cached
 //! yield `ValidRevocationUnknown` instead of a verdict either way.
 
+use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
 
 /// Outcome of Authenticode verification for one executable.
 ///
@@ -40,7 +46,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// unverifiable is UNKNOWN, and UNKNOWN is never scored against an entry —
 /// absence of evidence is not evidence. UNVERIFIED is likewise never a
 /// discount (not fully trusted) and never a penalty (not bad).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignatureStatus {
     /// A signature (embedded or catalog-backed) verifies cleanly, revocation
     /// included (or revocation was explicitly checked online via opt-in).
@@ -72,7 +78,7 @@ pub enum SignatureStatus {
 /// against the local Windows cache only, so C.U.R.E makes NO network calls.
 /// [`RevocationMode::Online`] may fetch CRLs/OCSP and is strictly opt-in
 /// (CLI `--online-revocation`); the GUI never enables it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum RevocationMode {
     /// Whole-chain revocation, cache only. Offline-safe, zero network.
     #[default]
@@ -233,20 +239,279 @@ pub fn signature_detail(exe_path: &Path) -> SignatureDetail {
     signature_detail_with_mode(exe_path, revocation_mode())
 }
 
-/// [`signature_detail`] with an explicit [`RevocationMode`].
-#[cfg(windows)]
-type SignatureCacheKey = (
-    std::path::PathBuf,
-    u64,
-    Option<std::time::SystemTime>,
-    RevocationMode,
-);
-#[cfg(windows)]
-type SignatureCacheMap =
-    std::sync::RwLock<std::collections::HashMap<SignatureCacheKey, SignatureDetail>>;
-#[cfg(windows)]
-static SIGNATURE_CACHE: std::sync::LazyLock<SignatureCacheMap> =
-    std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+pub const DEFAULT_SIGNATURE_CACHE_CAP: usize = 4096;
+const MAX_DISK_SIGNATURE_CACHE_ENTRIES: usize = 2048;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SignatureCacheKey {
+    pub canonical_path: String,
+    pub file_size: u64,
+    pub modified_unix_ns: Option<i128>,
+    pub mode: RevocationMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedSignatureEntry {
+    canonical_path: String,
+    file_size: u64,
+    modified_unix_ns: Option<i128>,
+    mode: RevocationMode,
+    detail: SignatureDetail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignatureCacheStats {
+    pub entries: usize,
+    pub max_entries: usize,
+    pub hits: u64,
+    pub misses: u64,
+}
+
+/// Normalizes a path into a canonical cache key so equivalent casing,
+/// forward/backslashes, or `\\?\` prefixes share one verification entry.
+pub fn normalize_signature_cache_path(exe_path: &Path) -> String {
+    let resolved = std::fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+    let s = resolved.to_string_lossy();
+    let trimmed = s
+        .strip_prefix(r"\\?\")
+        .or_else(|| s.strip_prefix("//?/"))
+        .unwrap_or(&s);
+    if cfg!(windows) {
+        trimmed.replace('\\', "/").to_ascii_lowercase()
+    } else {
+        trimmed.replace('\\', "/")
+    }
+}
+
+fn system_time_to_unix_ns(t: SystemTime) -> i128 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    }
+}
+
+pub fn build_signature_cache_key(
+    exe_path: &Path,
+    meta: &std::fs::Metadata,
+    mode: RevocationMode,
+) -> SignatureCacheKey {
+    SignatureCacheKey {
+        canonical_path: normalize_signature_cache_path(exe_path),
+        file_size: meta.len(),
+        modified_unix_ns: meta.modified().ok().map(system_time_to_unix_ns),
+        mode,
+    }
+}
+
+/// Bounded in-memory Authenticode verification cache keyed by
+/// `(canonical_path, file_size, modified_unix_ns, mode)`.
+#[derive(Debug)]
+pub struct BoundedSignatureCache {
+    entries: HashMap<SignatureCacheKey, (AtomicU64, SignatureDetail)>,
+    max_entries: usize,
+    next_stamp: AtomicU64,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    dirty: bool,
+}
+
+impl BoundedSignatureCache {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            max_entries: max_entries.max(1),
+            next_stamp: AtomicU64::new(1),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+            dirty: false,
+        }
+    }
+
+    pub fn stats(&self) -> SignatureCacheStats {
+        SignatureCacheStats {
+            entries: self.entries.len(),
+            max_entries: self.max_entries,
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+        }
+    }
+
+    fn bump_stamp(&self) -> u64 {
+        self.next_stamp.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn evict_if_needed(&mut self) {
+        if self.entries.len() < self.max_entries {
+            return;
+        }
+        let keep_before_insert = (self.max_entries * 3 / 4).min(self.max_entries.saturating_sub(1));
+        let to_remove = self.entries.len().saturating_sub(keep_before_insert);
+        if to_remove == 0 {
+            return;
+        }
+        let mut by_age: Vec<(u64, SignatureCacheKey)> = self
+            .entries
+            .iter()
+            .map(|(k, (stamp, _))| (stamp.load(Ordering::Relaxed), k.clone()))
+            .collect();
+        by_age.sort_by_key(|(stamp, _)| *stamp);
+        for (_, old_key) in by_age.into_iter().take(to_remove) {
+            self.entries.remove(&old_key);
+        }
+    }
+
+    /// Lock-free LRU read-path lookup so concurrent scan threads share `.read()`
+    /// without serializing on a cache write lock.
+    pub fn lookup_concurrent(&self, key: &SignatureCacheKey) -> Option<SignatureDetail> {
+        if let Some((entry_stamp, detail)) = self.entries.get(key) {
+            let stamp = self.bump_stamp();
+            entry_stamp.store(stamp, Ordering::Relaxed);
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            Some(detail.clone())
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+
+    pub fn lookup(&mut self, key: &SignatureCacheKey) -> Option<SignatureDetail> {
+        self.lookup_concurrent(key)
+    }
+
+    pub fn insert(&mut self, key: SignatureCacheKey, detail: SignatureDetail) {
+        if !self.entries.contains_key(&key) {
+            self.evict_if_needed();
+        }
+        let stamp = self.bump_stamp();
+        self.entries.insert(key, (AtomicU64::new(stamp), detail));
+        self.dirty = true;
+    }
+
+    pub fn get_or_verify_with<F>(
+        &mut self,
+        exe_path: &Path,
+        meta: &std::fs::Metadata,
+        mode: RevocationMode,
+        verify_fn: F,
+    ) -> (SignatureDetail, bool)
+    where
+        F: FnOnce(&Path, RevocationMode) -> SignatureDetail,
+    {
+        let key = build_signature_cache_key(exe_path, meta, mode);
+        if let Some(cached) = self.lookup(&key) {
+            return (cached, true);
+        }
+        let computed = verify_fn(exe_path, mode);
+        self.insert(key, computed.clone());
+        (computed, false)
+    }
+
+    pub fn load_from_file(&mut self, path: &Path) -> io::Result<usize> {
+        let raw = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let list: Vec<PersistedSignatureEntry> = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => return Ok(0),
+        };
+        let mut loaded = 0usize;
+        // Persisted payload is sorted newest-first; iterate in reverse so oldest
+        // receives the lowest stamp and most-recently-used stays hottest in LRU.
+        let ordered: Vec<PersistedSignatureEntry> =
+            list.into_iter().take(self.max_entries).collect();
+        for row in ordered.into_iter().rev() {
+            if matches!(row.detail.status, SignatureStatus::Unknown) {
+                continue;
+            }
+            let key = SignatureCacheKey {
+                canonical_path: row.canonical_path,
+                file_size: row.file_size,
+                modified_unix_ns: row.modified_unix_ns,
+                mode: row.mode,
+            };
+            if !self.entries.contains_key(&key) {
+                self.evict_if_needed();
+                let stamp = self.bump_stamp();
+                self.entries
+                    .insert(key, (AtomicU64::new(stamp), row.detail));
+                loaded += 1;
+            }
+        }
+        Ok(loaded)
+    }
+
+    pub fn save_to_file(&mut self, path: &Path) -> io::Result<usize> {
+        if !self.dirty {
+            return Ok(0);
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut recent: Vec<(u64, &SignatureCacheKey, &SignatureDetail)> = self
+            .entries
+            .iter()
+            .filter(|(_, (_, d))| !matches!(d.status, SignatureStatus::Unknown))
+            .map(|(k, (stamp, d))| (stamp.load(Ordering::Relaxed), k, d))
+            .collect();
+        recent.sort_by_key(|b| std::cmp::Reverse(b.0));
+        let payload: Vec<PersistedSignatureEntry> = recent
+            .into_iter()
+            .take(MAX_DISK_SIGNATURE_CACHE_ENTRIES)
+            .map(|(_, k, d)| PersistedSignatureEntry {
+                canonical_path: k.canonical_path.clone(),
+                file_size: k.file_size,
+                modified_unix_ns: k.modified_unix_ns,
+                mode: k.mode,
+                detail: d.clone(),
+            })
+            .collect();
+        let saved_len = payload.len();
+        let json = serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let tmp = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+        if let Err(err) = std::fs::write(&tmp, json.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        self.dirty = false;
+        Ok(saved_len)
+    }
+}
+
+static SIGNATURE_CACHE: LazyLock<RwLock<BoundedSignatureCache>> =
+    LazyLock::new(|| RwLock::new(BoundedSignatureCache::new(DEFAULT_SIGNATURE_CACHE_CAP)));
+
+pub fn load_signature_cache(path: &Path) -> io::Result<usize> {
+    let Ok(mut guard) = SIGNATURE_CACHE.write() else {
+        return Ok(0);
+    };
+    guard.load_from_file(path)
+}
+
+pub fn save_signature_cache(path: &Path) -> io::Result<usize> {
+    let Ok(mut guard) = SIGNATURE_CACHE.write() else {
+        return Ok(0);
+    };
+    guard.save_to_file(path)
+}
+
+pub fn signature_cache_stats() -> SignatureCacheStats {
+    SIGNATURE_CACHE
+        .read()
+        .map(|g| g.stats())
+        .unwrap_or(SignatureCacheStats {
+            entries: 0,
+            max_entries: DEFAULT_SIGNATURE_CACHE_CAP,
+            hits: 0,
+            misses: 0,
+        })
+}
 
 pub fn signature_detail_with_mode(exe_path: &Path, mode: RevocationMode) -> SignatureDetail {
     #[cfg(windows)]
@@ -254,12 +519,12 @@ pub fn signature_detail_with_mode(exe_path: &Path, mode: RevocationMode) -> Sign
         let meta = std::fs::metadata(exe_path).ok();
         let cache_key = meta
             .as_ref()
-            .map(|m| (exe_path.to_path_buf(), m.len(), m.modified().ok(), mode));
+            .map(|m| build_signature_cache_key(exe_path, m, mode));
 
         if let Some(ref key) = cache_key {
             if let Ok(guard) = SIGNATURE_CACHE.read() {
-                if let Some(detail) = guard.get(key) {
-                    return detail.clone();
+                if let Some(detail) = guard.lookup_concurrent(key) {
+                    return detail;
                 }
             }
         }
@@ -287,7 +552,7 @@ pub fn signature_detail_with_mode(exe_path: &Path, mode: RevocationMode) -> Sign
 }
 
 /// Verdict + optional publisher for one executable.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureDetail {
     pub status: SignatureStatus,
     pub publisher: Option<String>,
@@ -1067,5 +1332,224 @@ mod tests {
         let detail = signature_detail(&exe);
         assert_eq!(detail.status, SignatureStatus::Unsigned);
         assert_eq!(detail.publisher, None);
+    }
+
+    #[test]
+    fn signature_cache_hits_and_invalidates_on_size_or_mtime_and_bounds() {
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("SampleTool.exe");
+        std::fs::write(&bin, b"MZ-initial-payload-1").unwrap();
+
+        let mut cache = BoundedSignatureCache::new(3);
+        let calls = Cell::new(0usize);
+
+        // 1. Cold miss invokes verify_fn
+        let m1 = std::fs::metadata(&bin).unwrap();
+        let (d1, hit1) = cache.get_or_verify_with(&bin, &m1, RevocationMode::CacheOnly, |_, _| {
+            calls.set(calls.get() + 1);
+            SignatureDetail {
+                status: SignatureStatus::ValidSigned,
+                publisher: Some("Fixture Corp".to_string()),
+            }
+        });
+        assert!(!hit1);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(d1.status, SignatureStatus::ValidSigned);
+
+        // 2. Warm hit via alternate slash/case alias avoids verify_fn
+        let alias_str = bin
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let alias = PathBuf::from(alias_str);
+        let m1b = std::fs::metadata(&alias).unwrap();
+        let (d2, hit2) =
+            cache.get_or_verify_with(&alias, &m1b, RevocationMode::CacheOnly, |_, _| {
+                calls.set(calls.get() + 1);
+                unreachable!("canonical alias with identical size/mtime must hit cache");
+            });
+        assert!(hit2);
+        assert_eq!(d2, d1);
+        assert_eq!(calls.get(), 1);
+
+        // 3. Size change invalidates cache
+        std::fs::write(&bin, b"MZ-modified-longer-payload-2").unwrap();
+        let m2 = std::fs::metadata(&bin).unwrap();
+        let (_, hit3) = cache.get_or_verify_with(&bin, &m2, RevocationMode::CacheOnly, |_, _| {
+            calls.set(calls.get() + 1);
+            SignatureDetail {
+                status: SignatureStatus::Unsigned,
+                publisher: None,
+            }
+        });
+        assert!(!hit3);
+        assert_eq!(calls.get(), 2);
+
+        // 4. Same file size + different modified time invalidates cache
+        let f = std::fs::OpenOptions::new().write(true).open(&bin).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(120);
+        f.set_modified(later).unwrap();
+        drop(f);
+        let m3 = std::fs::metadata(&bin).unwrap();
+        assert_eq!(m3.len(), m2.len());
+        let (_, hit4) = cache.get_or_verify_with(&bin, &m3, RevocationMode::CacheOnly, |_, _| {
+            calls.set(calls.get() + 1);
+            SignatureDetail {
+                status: SignatureStatus::ValidSigned,
+                publisher: Some("Updated Corp".to_string()),
+            }
+        });
+        assert!(!hit4);
+        assert_eq!(calls.get(), 3);
+
+        // 5. Bounded capacity evicts oldest entries instead of growing unboundedly
+        for i in 0..5 {
+            let p = dir.path().join(format!("extra_{i}.exe"));
+            std::fs::write(&p, format!("bin-{i}").as_bytes()).unwrap();
+            let mp = std::fs::metadata(&p).unwrap();
+            let _ = cache.get_or_verify_with(&p, &mp, RevocationMode::CacheOnly, |_, _| {
+                SignatureDetail {
+                    status: SignatureStatus::Unsigned,
+                    publisher: None,
+                }
+            });
+        }
+        assert!(cache.stats().entries <= 3);
+
+        // 6. On-disk roundtrip restores entries and still respects cache keys
+        let cache_file = dir.path().join("sig-cache.json");
+        let saved = cache.save_to_file(&cache_file).unwrap();
+        assert!(saved >= 1);
+        let mut reloaded = BoundedSignatureCache::new(16);
+        let loaded = reloaded.load_from_file(&cache_file).unwrap();
+        assert_eq!(loaded, saved);
+
+        // 7. Recency order survives reload (newest item kept over older item on eviction)
+        let lru_dir = tempfile::tempdir().unwrap();
+        let oldest_bin = lru_dir.path().join("oldest.exe");
+        let newest_bin = lru_dir.path().join("newest.exe");
+        let third_bin = lru_dir.path().join("third.exe");
+        std::fs::write(&oldest_bin, b"old-1").unwrap();
+        std::fs::write(&newest_bin, b"new-2").unwrap();
+        std::fs::write(&third_bin, b"new-3").unwrap();
+        let mut c_save = BoundedSignatureCache::new(2);
+        let _ = c_save.get_or_verify_with(
+            &oldest_bin,
+            &std::fs::metadata(&oldest_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| SignatureDetail {
+                status: SignatureStatus::Unsigned,
+                publisher: None,
+            },
+        );
+        let _ = c_save.get_or_verify_with(
+            &newest_bin,
+            &std::fs::metadata(&newest_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| SignatureDetail {
+                status: SignatureStatus::ValidSigned,
+                publisher: Some("Keep Me".to_string()),
+            },
+        );
+        let lru_file = lru_dir.path().join("lru.json");
+        c_save.save_to_file(&lru_file).unwrap();
+
+        let mut c_load = BoundedSignatureCache::new(2);
+        assert_eq!(c_load.load_from_file(&lru_file).unwrap(), 2);
+        let _ = c_load.get_or_verify_with(
+            &third_bin,
+            &std::fs::metadata(&third_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| SignatureDetail {
+                status: SignatureStatus::Unsigned,
+                publisher: None,
+            },
+        );
+        let (_, newest_still_hit) = c_load.get_or_verify_with(
+            &newest_bin,
+            &std::fs::metadata(&newest_bin).unwrap(),
+            RevocationMode::CacheOnly,
+            |_, _| unreachable!("newest persisted entry must remain hot after reload"),
+        );
+        assert!(newest_still_hit);
+    }
+
+    #[test]
+    fn concurrent_read_lock_lookup_updates_lru_and_scales_across_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = dir.path().join("older.exe");
+        let newer = dir.path().join("newer.exe");
+        let evictor = dir.path().join("evictor.exe");
+        std::fs::write(&older, b"older").unwrap();
+        std::fs::write(&newer, b"newer").unwrap();
+        std::fs::write(&evictor, b"evictor").unwrap();
+
+        let k_older = build_signature_cache_key(
+            &older,
+            &std::fs::metadata(&older).unwrap(),
+            RevocationMode::CacheOnly,
+        );
+        let k_newer = build_signature_cache_key(
+            &newer,
+            &std::fs::metadata(&newer).unwrap(),
+            RevocationMode::CacheOnly,
+        );
+        let k_evictor = build_signature_cache_key(
+            &evictor,
+            &std::fs::metadata(&evictor).unwrap(),
+            RevocationMode::CacheOnly,
+        );
+
+        let lock = RwLock::new(BoundedSignatureCache::new(2));
+        {
+            let mut guard = lock.write().unwrap();
+            guard.insert(
+                k_older.clone(),
+                SignatureDetail {
+                    status: SignatureStatus::Unsigned,
+                    publisher: None,
+                },
+            );
+            guard.insert(
+                k_newer.clone(),
+                SignatureDetail {
+                    status: SignatureStatus::ValidSigned,
+                    publisher: Some("Hot Pub".to_string()),
+                },
+            );
+        }
+
+        // Refresh `k_older` concurrently via `.read()` + `lookup_concurrent` so it becomes hotter than `k_newer`.
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let guard = lock.read().unwrap();
+                    for _ in 0..25 {
+                        let hit = guard.lookup_concurrent(&k_older);
+                        assert_eq!(hit.unwrap().status, SignatureStatus::Unsigned);
+                    }
+                });
+            }
+        });
+
+        // Inserting a third entry must evict `k_newer` (unread) and retain `k_older` (hot via read lock).
+        {
+            let mut guard = lock.write().unwrap();
+            guard.insert(
+                k_evictor.clone(),
+                SignatureDetail {
+                    status: SignatureStatus::Unsigned,
+                    publisher: None,
+                },
+            );
+        }
+
+        let guard = lock.read().unwrap();
+        assert!(guard.lookup_concurrent(&k_older).is_some());
+        assert!(guard.lookup_concurrent(&k_evictor).is_some());
+        assert!(guard.lookup_concurrent(&k_newer).is_none());
+        assert_eq!(guard.stats().hits, 102);
+        assert_eq!(guard.stats().misses, 1);
     }
 }

@@ -1,126 +1,307 @@
-import os
-from playwright.sync_api import sync_playwright
+"""Verify 3-tab UI views, Cyber-Cat states, Neural Cortex states, and scanner honesty.
 
-html_path = 'file:///' + os.path.abspath('gui/dist-demo/index.html').replace('\\', '/')
+Starts an ephemeral 127.0.0.1 HTTP server over gui/dist/index.dev.html (mocked
+Tauri bridge) so stylesheets and scripts load without file:// CORS issues.
+"""
+from __future__ import annotations
 
-with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
-    page = browser.new_page()
-    page.goto(html_path)
-    page.wait_for_load_state('networkidle')
-    
-    # Priority 4: Heading in AI Agent Radar
-    page.click('#nav-agents')
-    heading = page.text_content('#view-agents .headline')
-    print('Agent heading:', heading)
-    assert heading == 'See what changed while agents were running.', f'Heading mismatch: {heading}'
-    
-    # Priority 2: Active Scan Header State
-    meta = page.text_content('#session-meta')
-    print('Initial session-meta:', meta)
-    assert 'NO SCAN THIS SESSION' in meta
-    
-    # Switch to scan-view
-    page.click('#nav-scan')
-    
-    # Task 1 check: facial visor removed, eyes/face 100% visible
-    has_facial_visor = page.evaluate('() => document.querySelector(".lm-visor-glass") !== null')
-    assert not has_facial_visor, "Facial visor should be removed to keep face unobstructed"
-    print("Facial visor correctly absent (face 100% unobstructed)")
-    
-    # Priority 1: Simulate scan states in xray.js
-    # State A: Incomplete (8/9) with 0 findings -> NEVER claim clean!
-    res_incomplete_0 = page.evaluate('''() => {
-        const sweep = window.CureSweep;
-        sweep.start();
-        const state = sweep.getState();
-        for (let i = 0; i < 8; i++) {
-            state.layers[i].tone = 'checked';
-            state.layers[i].text = 'Checked';
-        }
-        state.layers[8].tone = 'partial';
-        state.layers[8].text = 'Partial';
-        state.findings = 0;
-        sweep.finish({ total: 100, source_states: [{ area: 'Registry autoruns', state: 'Checked' }, { area: 'Scheduled tasks', state: 'Partial' }] });
-        return {
-            core: document.getElementById('xray-core-readout').textContent,
-            live: document.getElementById('xray-live').textContent,
-            phase: document.getElementById('xray-phase').textContent,
-            phaseLabel: document.getElementById('xray-phase-label')?.textContent
-        };
-    }''')
-    print('State A (Incomplete 8/9, 0 findings):', res_incomplete_0)
-    assert res_incomplete_0['core'] == 'INCOMPLETE · NO FINDINGS', f'Expected INCOMPLETE · NO FINDINGS, got {res_incomplete_0["core"]}'
-    assert res_incomplete_0['phaseLabel'] == 'Scan result', f'Expected Scan result label, got {res_incomplete_0["phaseLabel"]}'
-    
-    # State B: Complete (9/9) with 0 findings
-    res_complete_0 = page.evaluate('''() => {
-        const sweep = window.CureSweep;
-        sweep.start();
-        const state = sweep.getState();
-        for (let i = 0; i < 9; i++) {
-            state.layers[i].tone = 'checked';
-            state.layers[i].text = 'Checked';
-        }
-        state.findings = 0;
-        sweep.finish({ total: 150, source_states: [{ area: 'Registry autoruns', state: 'Checked' }, { area: 'Scheduled tasks', state: 'Checked' }, { area: 'Services (auto-start)', state: 'Checked' }, { area: 'WMI subscriptions', state: 'Checked' }] });
-        return {
-            core: document.getElementById('xray-core-readout').textContent,
-            live: document.getElementById('xray-live').textContent
-        };
-    }''')
-    print('State B (Complete 9/9, 0 findings):', res_complete_0)
-    assert res_complete_0['core'] == 'ALL 9 LAYERS CLEAN', f'Expected ALL 9 LAYERS CLEAN, got {res_complete_0["core"]}'
-    
-    # State C: Incomplete with findings
-    res_incomplete_findings = page.evaluate('''() => {
-        const sweep = window.CureSweep;
-        sweep.start();
-        const state = sweep.getState();
-        for (let i = 0; i < 8; i++) {
-            state.layers[i].tone = 'checked';
-        }
-        state.layers[8].tone = 'idle';
-        state.findings = 3;
-        sweep.finish({ total: 120, source_states: [{ area: 'Registry autoruns', state: 'Checked' }, { area: 'Scheduled tasks', state: 'AccessDenied' }] });
-        return {
-            core: document.getElementById('xray-core-readout').textContent,
-            live: document.getElementById('xray-live').textContent
-        };
-    }''')
-    print('State C (Incomplete, 3 findings):', res_incomplete_findings)
-    assert res_incomplete_findings['core'] == '3 FINDINGS · INCOMPLETE'
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import threading
 
-    # State D: Complete with findings
-    res_complete_findings = page.evaluate('''() => {
-        const sweep = window.CureSweep;
-        sweep.start();
-        const state = sweep.getState();
-        for (let i = 0; i < 9; i++) {
-            state.layers[i].tone = 'checked';
-        }
-        state.findings = 2;
-        sweep.finish({ total: 120, source_states: [{ area: 'Registry autoruns', state: 'Checked' }, { area: 'Scheduled tasks', state: 'Checked' }, { area: 'Services (auto-start)', state: 'Checked' }, { area: 'WMI subscriptions', state: 'Checked' }] });
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST_DIR = ROOT / "gui" / "dist"
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, max-age=0")
+        super().end_headers()
+
+
+def start_ephemeral_server() -> tuple[ThreadingHTTPServer, str]:
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        partial(QuietHandler, directory=str(DIST_DIR)),
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/index.dev.html"
+    return server, url
+
+
+def verify_views(page) -> None:
+    """Verify all 3 primary tabs switch cleanly and show expected controls."""
+    # Tab 1: Virus Rescue (default)
+    expect(page.locator("#scan-view")).to_be_visible()
+    expect(page.locator("#nav-scan")).to_have_attribute("aria-current", "true")
+    assert page.text_content("#scan-view .headline").strip() == "Virus Rescue"
+    expect(page.locator("#xray-start-btn")).to_be_visible()
+    expect(page.locator("#vr-neural-core")).to_be_visible()
+    expect(page.locator("#vr-cat-companion .cyber-cat")).to_be_visible()
+
+    # Tab 2: AI Agents
+    page.locator("#nav-agents").click()
+    expect(page.locator("#view-agents")).to_be_visible()
+    expect(page.locator("#scan-view")).to_be_hidden()
+    expect(page.locator("#nav-agents")).to_have_attribute("aria-current", "true")
+    assert page.text_content("#view-agents .headline").strip() == "AI Agent & Bot Scanner"
+    expect(page.locator("#ar-oculus-core")).to_be_visible()
+    expect(page.locator("#ar-scan-now")).to_be_visible()
+    page.locator("#ar-scan-now").click()
+    expect(page.locator("#ar-scan-now")).to_be_enabled(timeout=15000)
+
+    # Tab 3: Storage & Move
+    page.locator("#nav-cleanup").click()
+    expect(page.locator("#cleanup-view")).to_be_visible()
+    expect(page.locator("#view-agents")).to_be_hidden()
+    expect(page.locator("#nav-cleanup")).to_have_attribute("aria-current", "true")
+    assert page.text_content("#cleanup-view .headline").strip() == "Storage & Move"
+    expect(page.locator("#sm-oculus-core")).to_be_visible()
+    expect(page.locator("#sm-drives-grid")).to_be_visible()
+    expect(page.locator("#sm-scan-now")).to_be_visible()
+
+    # Return to Tab 1
+    page.locator("#nav-scan").click()
+    expect(page.locator("#scan-view")).to_be_visible()
+    expect(page.locator("#cleanup-view")).to_be_hidden()
+    expect(page.locator("#nav-scan")).to_have_attribute("aria-current", "true")
+    print("All 3 current views (#scan-view, #view-agents, #cleanup-view) verified.")
+
+
+def verify_cyber_cat_states(page) -> None:
+    """Verify Cyber-Cat SVG state transitions and legacy mascot absence."""
+    legacy_nodes = page.evaluate(
+        "() => document.querySelectorAll('.lm-visor-glass, .luma-stage, .luma-svg').length"
+    )
+    assert legacy_nodes == 0, f"Unexpected legacy mascot nodes: {legacy_nodes}"
+    assert page.evaluate("() => typeof window.CureCompanion === 'undefined'")
+    assert page.evaluate("() => typeof window.luma === 'undefined'")
+
+    for state in ("idle", "scanning", "threat-found", "deleting", "clean"):
+        cat_classes = page.evaluate(
+            """(st) => {
+                const host = document.getElementById('vr-cat-companion');
+                window.CureCat.setState(host, st);
+                if (st === 'scanning') window.CureCat.setScanProgress(host, 60);
+                return [...host.querySelector('.cyber-cat').classList];
+            }""",
+            state,
+        )
+        expected = f"cat-{state}"
+        assert expected in cat_classes, f"Missing {expected} in {cat_classes}"
+
+    # Reset back to idle
+    page.evaluate(
+        "() => window.CureCat.setState(document.getElementById('vr-cat-companion'), 'idle')"
+    )
+    print("Cyber-Cat states (idle, scanning, threat-found, deleting, clean) verified.")
+
+
+def verify_neural_cortex_and_scanner_states(page) -> None:
+    """Verify Neural Cortex states and honest Virus Rescue coverage outcomes."""
+    # Idle state
+    idle_info = page.evaluate("""() => ({
+        classes: [...document.getElementById('vr-neural-core').classList],
+        status: document.getElementById('neural-status-text').textContent.trim(),
+        cat: [...document.querySelector('#vr-cat-companion .cyber-cat').classList],
+    })""")
+    assert idle_info["status"] == "NEURAL CORTEX: ONLINE", idle_info
+    assert "cat-idle" in idle_info["cat"], idle_info
+
+    # Scanning state (triggers choreography -> wait for stage 4 verified)
+    page.evaluate("() => window.CureVirusRescueClean.startScan()")
+    scan_info = page.evaluate("""() => ({
+        classes: [...document.getElementById('vr-neural-core').classList],
+        status: document.getElementById('neural-status-text').textContent.trim(),
+        cat: [...document.querySelector('#vr-cat-companion .cyber-cat').classList],
+    })""")
+    assert "is-scanning" in scan_info["classes"], scan_info
+    assert scan_info["status"] == "SYNAPTIC PROBE: ACTIVE", scan_info
+    assert "cat-scanning" in scan_info["cat"], scan_info
+    page.wait_for_selector("#vr-stage-4.is-verified", timeout=10000)
+
+    # State A: Incomplete coverage with 0 findings -> MUST NOT claim clean
+    state_a = page.evaluate("""() => {
+        window.CureVirusRescueClean.onScanDone({
+            total: 100,
+            files_scanned: 45,
+            source_states: [
+                { area: 'Registry autoruns', state: 'Checked' },
+                { area: 'Scheduled tasks', state: { Partial: { skipped: 2 } } },
+            ],
+            suspicious_for_review: [],
+            process_findings: [],
+        });
+        const core = document.getElementById('vr-neural-core');
         return {
-            core: document.getElementById('xray-core-readout').textContent,
-            live: document.getElementById('xray-live').textContent
+            title: document.getElementById('vr-clean-title').textContent.trim(),
+            badge: document.getElementById('vr-coverage-badge').textContent.trim(),
+            badgeCls: [...document.getElementById('vr-coverage-badge').classList],
+            coreCls: [...core.classList],
+            status: document.getElementById('neural-status-text').textContent.trim(),
         };
-    }''')
-    print('State D (Complete, 2 findings):', res_complete_findings)
-    assert res_complete_findings['core'] == '2 FINDINGS DETECTED'
+    }""")
+    assert state_a["title"] == "No Threats Found in Checked Areas (INCOMPLETE)", state_a
+    assert "is-incomplete" in state_a["badgeCls"], state_a
+    assert "is-clean" not in state_a["coreCls"], state_a
+    assert state_a["status"] == "NEURAL CORTEX: ONLINE", state_a
+
+    # State B: Complete coverage with 0 findings -> Clean + Neural Shield Verified
+    state_b = page.evaluate("""() => {
+        window.CureVirusRescueClean.onScanDone({
+            total: 150,
+            files_scanned: 120,
+            source_states: [
+                { area: 'Registry autoruns', state: 'Checked' },
+                { area: 'Scheduled tasks', state: 'Checked' },
+            ],
+            suspicious_for_review: [],
+            process_findings: [],
+        });
+        return {
+            title: document.getElementById('vr-clean-title').textContent.trim(),
+            badge: document.getElementById('vr-coverage-badge').textContent.trim(),
+            badgeCls: [...document.getElementById('vr-coverage-badge').classList],
+            coreCls: [...document.getElementById('vr-neural-core').classList],
+            status: document.getElementById('neural-status-text').textContent.trim(),
+            catCls: [...document.querySelector('#vr-cat-companion .cyber-cat').classList],
+        };
+    }""")
+    assert state_b["title"] == "System Clean — No Hidden Threats Found", state_b
+    assert "is-complete" in state_b["badgeCls"], state_b
+    assert "is-clean" in state_b["coreCls"], state_b
+    assert state_b["status"] == "NEURAL SHIELD: VERIFIED CLEAN", state_b
+    assert "cat-clean" in state_b["catCls"], state_b
+
+    # State C: Incomplete coverage with findings -> Threat Found + Incomplete badge
+    state_c = page.evaluate("""() => {
+        window.CureVirusRescueClean.onScanDone({
+            total: 120,
+            files_scanned: 80,
+            source_states: [
+                { area: 'Registry autoruns', state: 'Checked' },
+                { area: 'Scheduled tasks', state: 'AccessDenied' },
+            ],
+            suspicious_for_review: [
+                {
+                    entry: {
+                        id: 't-1',
+                        name: 'TestDropper.ps1',
+                        source: 'StartupFolder',
+                        command: 'powershell -enc SQBFAFgA',
+                        location: 'Startup',
+                    },
+                    score: 95,
+                    risk: 'HighRisk',
+                    evidence: [{ level: 'Observed', detail: 'Captured cradle: powershell -enc SQBFAFgA' }],
+                },
+            ],
+            process_findings: [],
+        });
+        return {
+            findings: document.getElementById('xray-findings').textContent.trim(),
+            threatsHidden: document.getElementById('vr-threats-container').classList.contains('hidden'),
+            badgeCls: [...document.getElementById('vr-coverage-badge').classList],
+            coreCls: [...document.getElementById('vr-neural-core').classList],
+            status: document.getElementById('neural-status-text').textContent.trim(),
+            catCls: [...document.querySelector('#vr-cat-companion .cyber-cat').classList],
+        };
+    }""")
+    assert state_c["findings"] == "1" and not state_c["threatsHidden"], state_c
+    assert "is-incomplete" in state_c["badgeCls"], state_c
+    assert "is-threat" in state_c["coreCls"], state_c
+    assert state_c["status"] == "ANOMALY ISOLATED: THREAT CAUGHT", state_c
+    assert "cat-threat-found" in state_c["catCls"], state_c
+
+    # State D: Complete coverage with 2 findings
+    state_d = page.evaluate("""() => {
+        window.CureVirusRescueClean.onScanDone({
+            total: 140,
+            files_scanned: 90,
+            source_states: [
+                { area: 'Registry autoruns', state: 'Checked' },
+                { area: 'Scheduled tasks', state: 'Checked' },
+            ],
+            suspicious_for_review: [
+                {
+                    entry: { id: 't-1', name: 'DropperA.ps1', source: 'StartupFolder', command: 'powershell -w hidden', location: 'Startup' },
+                    score: 92,
+                    risk: 'HighRisk',
+                    evidence: [{ level: 'Observed', detail: 'Hidden PowerShell execution' }],
+                },
+                {
+                    entry: { id: 't-2', name: 'DropperB.bat', source: 'FileHeuristic', command: 'C:\\Temp\\DropperB.bat', location: 'C:\\Temp' },
+                    score: 88,
+                    risk: 'HighRisk',
+                    evidence: [{ level: 'Observed', detail: 'Suspicious batch dropper' }],
+                },
+            ],
+            process_findings: [],
+        });
+        return {
+            findings: document.getElementById('xray-findings').textContent.trim(),
+            badgeCls: [...document.getElementById('vr-coverage-badge').classList],
+            coreCls: [...document.getElementById('vr-neural-core').classList],
+        };
+    }""")
+    assert state_d["findings"] == "2", state_d
+    assert "is-complete" in state_d["badgeCls"], state_d
+    assert "is-threat" in state_d["coreCls"], state_d
 
     # State E: Collection failed
-    res_failed = page.evaluate('''() => {
-        const sweep = window.CureSweep;
-        sweep.start();
-        sweep.fail();
+    state_e = page.evaluate("""() => {
+        window.CureVirusRescueClean.onScanDone(null, 'Simulated collection failure');
         return {
-            core: document.getElementById('xray-core-readout').textContent,
-            live: document.getElementById('xray-live').textContent
+            title: document.getElementById('vr-clean-title').textContent.trim(),
+            collector: document.getElementById('vr-ticker-collector').textContent.trim(),
+            coreCls: [...document.getElementById('vr-neural-core').classList],
+            catCls: [...document.querySelector('#vr-cat-companion .cyber-cat').classList],
         };
-    }''')
-    print('State E (Failed):', res_failed)
-    assert res_failed['core'] == 'COLLECTION FAILED'
+    }""")
+    assert state_e["title"] == "Scan Incomplete — Collection Failed", state_e
+    assert state_e["collector"] == "[SCAN FAILED]", state_e
+    assert "is-clean" not in state_e["coreCls"] and "is-threat" not in state_e["coreCls"], state_e
+    assert "cat-idle" in state_e["catCls"], state_e
+    print("Neural Cortex states & all 5 Virus Rescue scanner states verified.")
 
-    browser.close()
-    print('\n>>> ALL 5 SCANNER STATES AND ALL 4 PRIORITIES VERIFIED 100% CORRECT! <<<')
+
+def main() -> int:
+    server, url = start_ephemeral_server()
+    errors: list[str] = []
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+            page.on(
+                "console",
+                lambda m: errors.append(f"console.error: {m.text}") if m.type == "error" else None,
+            )
+            page.goto(url)
+            page.wait_for_load_state("networkidle")
+
+            verify_views(page)
+            verify_cyber_cat_states(page)
+            verify_neural_cortex_and_scanner_states(page)
+
+            context.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not errors, f"Runtime errors observed: {errors}"
+    print("\n>>> ALL 3 VIEWS, CYBER-CAT STATES, AND NEURAL CORTEX / SCANNER STATES VERIFIED! <<<")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

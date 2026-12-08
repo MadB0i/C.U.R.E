@@ -177,6 +177,33 @@ pub fn query_kernel_processes_native() -> Result<Vec<NativeProcessInfo>, String>
     }
 }
 
+/// Compare NT kernel `EPROCESS` list against Win32-enumerated PIDs to catch
+/// processes hidden from standard user-mode APIs. Re-verifies via a second
+/// kernel query so transient processes that exit mid-scan do not false-positive.
+pub fn detect_hidden_kernel_processes(
+    win32_pids: &std::collections::HashSet<u32>,
+) -> Vec<NativeProcessInfo> {
+    let Ok(first) = query_kernel_processes_native() else {
+        return Vec::new();
+    };
+    let candidates: Vec<NativeProcessInfo> = first
+        .into_iter()
+        .filter(|p| p.pid > 4 && !win32_pids.contains(&p.pid))
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let Ok(second) = query_kernel_processes_native() else {
+        return Vec::new();
+    };
+    let second_pids: std::collections::HashSet<u32> = second.into_iter().map(|p| p.pid).collect();
+    candidates
+        .into_iter()
+        .filter(|p| second_pids.contains(&p.pid))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
