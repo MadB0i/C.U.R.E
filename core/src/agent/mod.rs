@@ -13,6 +13,7 @@
 
 pub mod casefile;
 pub mod detection;
+pub mod inventory;
 pub mod recorder;
 pub mod session;
 pub mod windows;
@@ -21,6 +22,11 @@ pub use casefile::AgentCaseFile;
 pub use detection::{
     enumerate_agent_processes, mask_command_line, AgentCategory, AgentKind, DetectedAgentProcess,
     ExecutableIdentity,
+};
+pub use inventory::{
+    scan_agent_inventory, AgentInventoryReport, AgentPersistenceHook, AgentScanConfig,
+    EditorExtensionEntry, IncompleteItem, InstalledAgentFolder, McpServerEntry,
+    SecretExposureFinding,
 };
 pub use recorder::{
     capture_workspace, now_unix, ChangeKind, EvidenceConfidence, FlightCoverage, FlightEvent,

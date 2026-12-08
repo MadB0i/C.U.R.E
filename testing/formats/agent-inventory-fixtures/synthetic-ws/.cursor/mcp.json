@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "synthetic-uvx-tool": {
+      "command": "uvx",
+      "args": ["synthetic-mcp-tool", "--read-only"],
+      "env": {
+        "TOOL_PROFILE": "fixture"
+      }
+    },
+    "synthetic-sse": {
+      "type": "sse",
+      "url": "https://mcp.invalid/sse?session=synthetic"
+    }
+  }
+}

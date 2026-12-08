@@ -161,10 +161,16 @@ enum Command {
         #[command(subcommand)]
         action: StorageAction,
     },
-    /// Discover AI coding agents and local LLM processes (read-only, secrets masked).
+    /// Discover AI coding agents, installed homes, MCP servers, masked secret exposure & persistence (read-only).
     Agents {
         #[arg(long, help = "output JSON instead of human-readable text")]
         json: bool,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "optional workspace folder to inspect for .mcp.json and .env secret exposures"
+        )]
+        folder: Option<PathBuf>,
     },
     /// Snapshot and compare filesystem workspace state (Change Radar).
     Change {
@@ -421,7 +427,15 @@ fn run(cli: &Cli) -> Result<(), Box<dyn Error>> {
                 copies,
             } => cmd_storage_bench(*files, *size, *copies),
         },
-        Command::Agents { json } => cmd_agents(*json),
+        Command::Agents { json, folder } => {
+            let collected = collect(&paths);
+            let mut persistence = collected.entries;
+            persistence.extend(collected.services.into_iter().map(|s| s.entry));
+            let cfg = cure_core::agent::AgentScanConfig::from_env(folder.clone());
+            let procs = cure_core::agent::enumerate_agent_processes();
+            let inventory = cure_core::agent::scan_agent_inventory(&cfg, &persistence);
+            render_agents_report(*json, &procs, &inventory)
+        }
         Command::Change { action } => cmd_change(&paths, action),
         Command::Recorder { action } => cmd_recorder(&paths, action),
         Command::Casefile { action } => cmd_casefile(&paths, action),
@@ -2148,45 +2162,169 @@ fn truncate_tail(text: &str, max_chars: usize) -> String {
     format!("…{cut}")
 }
 
-fn cmd_agents(json: bool) -> Result<(), Box<dyn Error>> {
-    let procs = cure_core::agent::enumerate_agent_processes();
+fn build_agents_json_payload(
+    procs: &[cure_core::agent::DetectedAgentProcess],
+    inventory: &cure_core::agent::AgentInventoryReport,
+) -> serde_json::Value {
+    serde_json::json!({
+        "generated_unix": inventory.last_checked_unix,
+        "running_processes": procs,
+        "inventory": inventory,
+    })
+}
+
+fn render_agents_report(
+    json: bool,
+    procs: &[cure_core::agent::DetectedAgentProcess],
+    inventory: &cure_core::agent::AgentInventoryReport,
+) -> Result<(), Box<dyn Error>> {
     if json {
-        let json_out = serde_json::to_string_pretty(&procs)?;
-        println!("{json_out}");
+        let payload = build_agents_json_payload(procs, inventory);
+        println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
     }
 
-    println!("=== C.U.R.E · AI Agent Radar ===");
-    println!("Observed active agent processes: {}", procs.len());
+    println!("=== C.U.R.E · AI Agent Radar (Read-Only) ===");
+    println!(
+        "Running processes: {} · Installed folders: {} · MCP servers: {} · Masked secret findings: {} · Editor AI extensions: {} · Persistence hooks: {}",
+        procs.len(),
+        inventory.installed_folders.len(),
+        inventory.mcp_servers.len(),
+        inventory.secret_exposures.len(),
+        inventory.editor_extensions.len(),
+        inventory.persistence_hooks.len(),
+    );
     println!();
 
+    println!("-- Running Processes ({}) --", procs.len());
     if procs.is_empty() {
-        println!("No running AI coding agent processes detected.");
-        return Ok(());
-    }
-
-    for p in &procs {
-        println!(
-            "[{}] PID: {} · Category: {:?} · Identity: {:?}",
-            p.kind.id(),
-            p.pid,
-            p.category,
-            p.identity,
-        );
-        if !p.exe_path.is_empty() {
-            println!("  Executable: {}", p.exe_path);
-        }
-        if let Some(cmd) = &p.command_line {
-            if !cmd.is_empty() {
-                println!("  Command line: {}", cmd);
+        println!("  (none)");
+    } else {
+        for p in procs {
+            println!(
+                "  [{}] PID {} · {:?} · {:?}",
+                p.kind.id(),
+                p.pid,
+                p.category,
+                p.identity
+            );
+            if !p.exe_path.is_empty() {
+                println!("    Executable: {}", p.exe_path);
+            }
+            if let Some(cmd) = &p.command_line {
+                if !cmd.is_empty() {
+                    println!("    Command line: {}", cmd);
+                }
             }
         }
-        if let Some(mem) = p.memory_usage_bytes {
-            println!("  Working set: {:.1} MB", mem as f64 / (1024.0 * 1024.0));
+    }
+    println!();
+
+    println!(
+        "-- Installed Agent Config Folders ({}) --",
+        inventory.installed_folders.len()
+    );
+    for f in &inventory.installed_folders {
+        println!(
+            "  [{}] {} · {} · {} ({})",
+            f.evidence.level().label(),
+            f.label,
+            f.path,
+            f.size_class,
+            f.entry_count
+        );
+    }
+    println!();
+
+    println!(
+        "-- MCP Server Inventory ({}) --",
+        inventory.mcp_servers.len()
+    );
+    for s in &inventory.mcp_servers {
+        println!(
+            "  [{}] {} [{}] · {}",
+            s.evidence.level().label(),
+            s.name,
+            s.transport,
+            s.source_file
+        );
+        if !s.command.is_empty() {
+            println!("    Command/URL: {} {}", s.command, s.args.join(" "));
         }
+        if !s.env_var_names.is_empty() {
+            println!("    Env Keys Only: {}", s.env_var_names.join(", "));
+        }
+        for fact in &s.observed_facts {
+            println!("    Fact: {fact}");
+        }
+    }
+    println!();
+
+    println!(
+        "-- Secret Exposure Audit ({}) --",
+        inventory.secret_exposures.len()
+    );
+    for sec in &inventory.secret_exposures {
+        println!(
+            "  [{}] {} ({}) at {}{} — {}",
+            sec.evidence.level().label(),
+            sec.key_type,
+            sec.variable_name.as_deref().unwrap_or("inline token"),
+            sec.file_path,
+            sec.line_number
+                .map(|l| format!(":line {l}"))
+                .unwrap_or_default(),
+            sec.status
+        );
+    }
+    println!();
+
+    println!(
+        "-- Editor AI Extensions ({}) --",
+        inventory.editor_extensions.len()
+    );
+    for ext in &inventory.editor_extensions {
+        println!(
+            "  [{}] [{}] {} ({}) v{}",
+            ext.evidence.level().label(),
+            ext.editor,
+            ext.display_name,
+            ext.extension_id,
+            ext.version
+        );
+    }
+    println!();
+
+    println!(
+        "-- Agent Persistence Hooks ({}) --",
+        inventory.persistence_hooks.len()
+    );
+    for hook in &inventory.persistence_hooks {
+        println!(
+            "  [{}] {} [{}] -> {}",
+            hook.evidence.level().label(),
+            hook.name,
+            hook.source,
+            hook.command
+        );
+    }
+
+    if !inventory.incomplete_items.is_empty() {
         println!();
+        println!("-- INCOMPLETE / Skipped Locations --");
+        for item in &inventory.incomplete_items {
+            println!("  [{}] {}: {}", item.area, item.path, item.reason);
+        }
     }
     Ok(())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn cmd_agents(json: bool) -> Result<(), Box<dyn Error>> {
+    let cfg = cure_core::agent::AgentScanConfig::from_env(None);
+    let procs = cure_core::agent::enumerate_agent_processes();
+    let inventory = cure_core::agent::scan_agent_inventory(&cfg, &[]);
+    render_agents_report(json, &procs, &inventory)
 }
 
 fn load_or_capture_snapshot(
@@ -2690,6 +2828,33 @@ mod tests {
     fn test_cli_agents_command() {
         assert!(cmd_agents(true).is_ok());
         assert!(cmd_agents(false).is_ok());
+    }
+
+    #[test]
+    fn test_cli_agents_render_and_json_mask_secrets() {
+        let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root")
+            .join("testing")
+            .join("formats")
+            .join("agent-inventory-fixtures");
+        let cfg = cure_core::agent::AgentScanConfig {
+            home_dir: Some(fixtures_root.join("synthetic-home")),
+            appdata_dir: None,
+            localappdata_dir: None,
+            workspace_dir: Some(fixtures_root.join("synthetic-ws")),
+            extension_roots: vec![fixtures_root.join("synthetic-extensions")],
+            persistence_checked: false,
+        };
+        let inventory = cure_core::agent::scan_agent_inventory(&cfg, &[]);
+        let json_payload = build_agents_json_payload(&[], &inventory);
+        let serialized = serde_json::to_string_pretty(&json_payload).unwrap();
+
+        assert!(!serialized.contains("fixture_nonreal_token_value_alpha_001"));
+        assert!(serialized.contains("found, masked"));
+        assert!(serialized.contains("synthetic-mcp-fs"));
+        assert!(render_agents_report(true, &[], &inventory).is_ok());
+        assert!(render_agents_report(false, &[], &inventory).is_ok());
     }
 
     #[test]

@@ -1,0 +1,6 @@
+{
+  "publisher": "anthropic",
+  "name": "claude-code",
+  "displayName": "Claude Code (Synthetic Fixture)",
+  "version": "0.1.0-fixture"
+}

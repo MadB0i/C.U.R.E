@@ -1,33 +1,28 @@
 /* ==========================================================================
-   C.U.R.E — AI Agent & Bot Scanner (Page 2)
+   C.U.R.E — AI Agent & Bot Scanner (Page 2: #view-agents)
    --------------------------------------------------------------------------
    Product principles:
-   - Local only. Zero network telemetry.
-   - No auto-scan on tab switch: scanning runs only upon explicit operator click.
-   - Honest evidence: groups child processes by executable identity and
-     reports Authenticode signature verification.
-   - Direct control: 1-click reveal in Explorer and safe process termination.
+   - Local only. Zero network telemetry. Never executes tools or MCP servers.
+   - Never reads conversation/chat history contents.
+   - Secret values are never stored or shown ("found, masked" only).
+   - No auto-scan on load/tab switch: scanning runs only on explicit operator click.
+   - Evidence badge on every row + honest INCOMPLETE reporting.
    ========================================================================== */
 (function () {
   "use strict";
 
-  const TAU = window.__TAURI__;
-  const invoke =
-    TAU && TAU.core && typeof TAU.core.invoke === "function"
-      ? TAU.core.invoke
-      : null;
+  function invoke(cmd, args) {
+    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
+      return window.__TAURI__.core.invoke(cmd, args);
+    }
+    if (typeof window.__TAURI_INVOKE__ === "function") {
+      return window.__TAURI_INVOKE__(cmd, args);
+    }
+    return Promise.reject(new Error("Tauri invoke unavailable for " + cmd));
+  }
 
   function $(id) {
     return document.getElementById(id);
-  }
-
-  function escHtml(s) {
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
   }
 
   function sanitizeDisplayPath(p) {
@@ -38,25 +33,91 @@
       .replace(/(\/Users\/)[^\/]+/gi, "$1<user>");
   }
 
+  function formatUnixTime(sec) {
+    if (!sec) return "Unknown";
+    try {
+      return new Date(Number(sec) * 1000).toLocaleString();
+    } catch (_) {
+      return String(sec);
+    }
+  }
+
+  function evidenceLevelOf(ev) {
+    if (!ev) return "Observed";
+    if (typeof ev === "string") return "Observed";
+    return ev.level || "Observed";
+  }
+
+  function createEvidencePill(ev) {
+    const level = evidenceLevelOf(ev);
+    const pill = document.createElement("span");
+    pill.className = "ar-evidence-badge level-" + level.toLowerCase();
+    pill.textContent = level.toUpperCase();
+    if (ev && ev.detail) pill.title = ev.detail;
+    return pill;
+  }
+
+  function makeRevealBtn(targetPath, labelText) {
+    const btn = document.createElement("button");
+    btn.className = "ar-btn-reveal";
+    btn.type = "button";
+    btn.textContent = labelText || "Reveal";
+    btn.addEventListener("click", async function (e) {
+      e.stopPropagation();
+      try {
+        await invoke("storage_reveal", { path: targetPath });
+      } catch (err) {
+        if (els.ticker) els.ticker.textContent = "Could not reveal path: " + err;
+      }
+    });
+    return btn;
+  }
+
   let els = {};
   let lastGroups = null;
+  let lastInventory = null;
   let isScanning = false;
+  let selectedWorkspace = "";
 
   function cacheEls() {
     els = {
       catComp: $("ar-cat-companion"),
       scanBtn: $("ar-scan-now"),
       scanBtnText: $("ar-scan-btn-text"),
+      pickWsBtn: $("ar-pick-ws-btn"),
+      wsChip: $("ar-ws-chip"),
+      wsText: $("ar-ws-text"),
+      wsClear: $("ar-ws-clear"),
       progressBar: $("ar-progress-bar"),
       ticker: $("ar-phase-ticker"),
+      lastChecked: $("ar-last-checked"),
       kpiAgents: $("ar-kpi-agents-count"),
       kpiProcsMem: $("ar-kpi-procs-memory"),
       kpiUnverified: $("ar-kpi-unverified-count"),
       kpiTrustCard: $("ar-kpi-unverified-card"),
+      coverageStrip: $("ar-coverage-strip"),
+      coverageBadge: $("ar-coverage-badge"),
+      coverageSummary: $("ar-coverage-summary"),
+      coverageMeta: $("ar-coverage-meta"),
+      coverageChips: $("ar-coverage-chips"),
       idleCard: $("ar-idle-card"),
       cleanCard: $("ar-clean-card"),
+      cleanTitle: $("ar-clean-title"),
+      cleanSub: $("ar-clean-sub"),
       agentsCard: $("ar-agents-card"),
       groupedList: $("ar-grouped-list"),
+      inventoryPanels: $("ar-inventory-panels"),
+      mcpBadge: $("ar-mcp-badge"),
+      mcpList: $("ar-mcp-list"),
+      secretsBadge: $("ar-secrets-badge"),
+      secretsList: $("ar-secrets-list"),
+      installedBadge: $("ar-installed-badge"),
+      installedList: $("ar-installed-list"),
+      extPersistBadge: $("ar-ext-persist-badge"),
+      extPersistList: $("ar-ext-persist-list"),
+      incompleteCard: $("ar-incomplete-card"),
+      incompleteBadge: $("ar-incomplete-badge"),
+      incompleteList: $("ar-incomplete-list"),
     };
   }
 
@@ -124,12 +185,12 @@
     oculus.classList.remove("is-scanning", "is-clean", "is-locked", "is-idle");
     if (state === "scanning") {
       oculus.classList.add("is-scanning");
-      if (badgeText) badgeText.textContent = customLabel || "AI RADAR: SCANNING PROCESSES";
-      if (subText) subText.textContent = customSub || "360° MEMORY RADAR";
+      if (badgeText) badgeText.textContent = customLabel || "AI RADAR: SCANNING MEMORY & CONFIGS";
+      if (subText) subText.textContent = customSub || "READ-ONLY AGENT AUDIT";
     } else if (state === "clean") {
       oculus.classList.add("is-clean");
       if (badgeText) badgeText.textContent = customLabel || "AI RADAR: ZERO AGENTS (CLEAN)";
-      if (subText) subText.textContent = customSub || "ALL SYSTEMS SECURED";
+      if (subText) subText.textContent = customSub || "ALL SYSTEMS AUDITED";
       cleanResetTimer = setTimeout(() => {
         if (!isScanning && (!lastGroups || lastGroups.length === 0)) {
           setOculusState("idle");
@@ -138,7 +199,7 @@
     } else if (state === "threat-found" || state === "locked") {
       oculus.classList.add("is-locked");
       if (badgeText) badgeText.textContent = customLabel || "TARGET LOCKED: AGENT DETECTED";
-      if (subText) subText.textContent = customSub || "CRIMSON ALERT · PROCESS MONITORED";
+      if (subText) subText.textContent = customSub || "ACTIVE PROCESSES / EXPOSURE AUDIT";
     } else {
       oculus.classList.add("is-idle");
       if (badgeText) badgeText.textContent = customLabel || "AI RADAR: STANDBY";
@@ -155,48 +216,38 @@
     }
   }
 
-  async function fetchRadarData() {
-    if (invoke) {
-      return await invoke("agent_radar");
+  function updateWsChip() {
+    if (!els.wsChip || !els.wsText) return;
+    if (selectedWorkspace) {
+      els.wsText.textContent = sanitizeDisplayPath(selectedWorkspace);
+      els.wsText.title = selectedWorkspace;
+      els.wsChip.classList.remove("hidden");
+    } else {
+      els.wsText.textContent = "";
+      els.wsChip.classList.add("hidden");
     }
-    // Browser fallback / demo mode
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({
-          supported_agents: [
-            {
-              id: "antigravity",
-              label: "Antigravity",
-              detected: true,
-              is_model_server: false,
-              category: "Agent",
-              processes: [
-                {
-                  pid: 1968,
-                  name: "Antigravity.exe",
-                  exe_path: "C:\\Users\\Operator\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe",
-                  memory_usage_bytes: 420 * 1024 * 1024,
-                  identity: "Verified",
-                },
-                {
-                  pid: 2716,
-                  name: "Antigravity.exe",
-                  exe_path: "C:\\Users\\Operator\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe",
-                  memory_usage_bytes: 180 * 1024 * 1024,
-                  identity: "Verified",
-                },
-                {
-                  pid: 6308,
-                  name: "Antigravity.exe",
-                  exe_path: "C:\\Users\\Operator\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe",
-                  memory_usage_bytes: 247 * 1024 * 1024,
-                  identity: "Verified",
-                },
-              ],
-            },
-          ],
-        });
-      }, 700);
+  }
+
+  async function pickWorkspaceFolder() {
+    try {
+      const picked = await invoke("pick_scan_folder", {
+        initialDir: selectedWorkspace || null,
+      });
+      if (picked && String(picked).trim()) {
+        selectedWorkspace = String(picked).trim();
+        updateWsChip();
+        if (els.ticker) {
+          els.ticker.textContent = `Workspace selected for .env / .mcp.json check: ${sanitizeDisplayPath(selectedWorkspace)}. Click "Scan Active Agents".`;
+        }
+      }
+    } catch (err) {
+      if (els.ticker) els.ticker.textContent = "Workspace picker cancelled: " + err;
+    }
+  }
+
+  async function fetchRadarData() {
+    return await invoke("agent_radar", {
+      workspaceFolder: selectedWorkspace || null,
     });
   }
 
@@ -232,16 +283,14 @@
       }
 
       let trust = "unverified";
-      let trustLabel = "🟡 UNSIGNED / LOCAL";
+      let trustLabel = "UNSIGNED / LOCAL";
       if (hasMismatch) {
         trust = "suspicious";
-        trustLabel = "🔴 SUSPICIOUS BOT";
+        trustLabel = "SUSPECT MISMATCH";
       } else if (allVerified) {
         trust = "verified";
-        trustLabel = "🟢 VERIFIED SIGNED";
+        trustLabel = "VERIFIED SIGNED";
       }
-
-      const totalRamMb = Math.round(totalBytes / (1024 * 1024));
 
       groups.push({
         id: panel.id || panel.label.toLowerCase(),
@@ -250,7 +299,7 @@
         primaryPid: minPid === Infinity ? (pids[0] || 0) : minPid,
         pids: pids,
         primaryExePath: primaryExe || (panel.label + ".exe"),
-        totalRamMb: totalRamMb,
+        totalRamMb: Math.round(totalBytes / (1024 * 1024)),
         processes: procs,
         trust: trust,
         trustLabel: trustLabel,
@@ -262,64 +311,82 @@
 
   function renderGroupedCards(groups) {
     if (!els.groupedList) return;
-    els.groupedList.innerHTML = "";
+    els.groupedList.replaceChildren();
+    const maxRam = Math.max(1, ...groups.map((itemGroup) => itemGroup.totalRamMb || 0));
 
-    for (const g of groups) {
+    for (let idx = 0; idx < groups.length; idx++) {
+      const g = groups[idx];
+      const ramScale = Math.max(0.06, Math.min(1, (g.totalRamMb || 0) / maxRam));
+
       const item = document.createElement("div");
       item.className = "ar-grouped-item";
       item.dataset.agentId = g.id;
+      item.style.setProperty("--stagger-idx", String(Math.min(idx, 10)));
 
-      const typeBadgeClass = g.isModelServer ? "ar-type-server" : "ar-type-agent";
-      const typeBadgeText = g.isModelServer ? "MODEL SERVER" : "AI AGENT";
+      const left = document.createElement("div");
+      left.className = "ar-item-left";
 
-      let trustBadgeClass = "ar-trust-unverified";
-      if (g.trust === "verified") trustBadgeClass = "ar-trust-verified";
-      if (g.trust === "suspicious") trustBadgeClass = "ar-trust-suspicious";
+      const nameline = document.createElement("div");
+      nameline.className = "ar-item-nameline";
 
-      const maxRam = Math.max(1, ...groups.map((itemGroup) => itemGroup.totalRamMb || 0));
-      const ramScale = Math.max(0.06, Math.min(1, (g.totalRamMb || 0) / maxRam));
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "ar-agent-name";
+      nameSpan.textContent = g.name;
 
-      item.style.setProperty("--stagger-idx", String(Math.min(groups.indexOf(g), 10)));
+      const typeBadge = document.createElement("span");
+      typeBadge.className = "ar-badge-type " + (g.isModelServer ? "ar-type-server" : "ar-type-agent");
+      typeBadge.textContent = g.isModelServer ? "MODEL SERVER" : "AI AGENT";
 
-      item.innerHTML = `
-        <div class="ar-item-left">
-          <div class="ar-item-nameline">
-            <span class="ar-agent-name">${escHtml(g.name)}</span>
-            <span class="ar-badge-type ${typeBadgeClass}">${escHtml(typeBadgeText)}</span>
-            <span class="ar-badge-trust ${trustBadgeClass}">${escHtml(g.trustLabel)}</span>
-          </div>
-          <div class="ar-item-specs">
-            <span class="ar-spec-pill">Primary PID: <strong>${g.primaryPid}</strong></span>
-            <span class="ar-spec-pill">${g.pids.length} process${g.pids.length === 1 ? "" : "es"}</span>
-            <span class="ar-spec-pill ar-ram-pill">${g.totalRamMb} MB RAM</span>
-            <button class="ar-pids-toggle-btn" type="button" aria-expanded="false">PIDs (${g.pids.length}) ▾</button>
-          </div>
-          <div class="ar-ram-bar-track" aria-hidden="true">
-            <div class="ar-ram-bar-fill" style="--ram-scale: ${ramScale.toFixed(3)};"></div>
-          </div>
-          <div class="ar-item-path"></div>
-          <div class="ar-pids-drawer hidden"></div>
-        </div>
-        <div class="ar-item-actions">
-          <button class="ar-btn-reveal" type="button" title="Reveal executable in Windows Explorer">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-            </svg>
-            <span>Open Folder</span>
-          </button>
-          <button class="ar-btn-stop" type="button" title="Safely terminate all child processes for this agent">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"/>
-              <rect x="9" y="9" width="6" height="6"/>
-            </svg>
-            <span>Stop Agent</span>
-          </button>
-        </div>
-      `;
+      const trustBadge = document.createElement("span");
+      let trustCls = "ar-trust-unverified";
+      if (g.trust === "verified") trustCls = "ar-trust-verified";
+      if (g.trust === "suspicious") trustCls = "ar-trust-suspicious";
+      trustBadge.className = "ar-badge-trust " + trustCls;
+      trustBadge.textContent = g.trustLabel;
 
-      const drawer = item.querySelector(".ar-pids-drawer");
-      const toggleBtn = item.querySelector(".ar-pids-toggle-btn");
-      if (drawer && Array.isArray(g.processes)) {
+      const evPill = createEvidencePill({
+        level: "Observed",
+        detail: `Observed ${g.pids.length} running process(es) with executable identity '${g.trustLabel}'`,
+      });
+
+      nameline.append(nameSpan, typeBadge, trustBadge, evPill);
+
+      const specs = document.createElement("div");
+      specs.className = "ar-item-specs";
+      const s1 = document.createElement("span");
+      s1.className = "ar-spec-pill";
+      s1.textContent = `Primary PID: ${g.primaryPid}`;
+      const s2 = document.createElement("span");
+      s2.className = "ar-spec-pill";
+      s2.textContent = `${g.pids.length} process${g.pids.length === 1 ? "" : "es"}`;
+      const s3 = document.createElement("span");
+      s3.className = "ar-spec-pill ar-ram-pill";
+      s3.textContent = `${g.totalRamMb} MB RAM`;
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.className = "ar-pids-toggle-btn";
+      toggleBtn.type = "button";
+      toggleBtn.setAttribute("aria-expanded", "false");
+      toggleBtn.textContent = `PIDs (${g.pids.length}) ▾`;
+
+      specs.append(s1, s2, s3, toggleBtn);
+
+      const ramTrack = document.createElement("div");
+      ramTrack.className = "ar-ram-bar-track";
+      ramTrack.setAttribute("aria-hidden", "true");
+      const ramFill = document.createElement("div");
+      ramFill.className = "ar-ram-bar-fill";
+      ramFill.style.setProperty("--ram-scale", ramScale.toFixed(3));
+      ramTrack.appendChild(ramFill);
+
+      const pathEl = document.createElement("div");
+      pathEl.className = "ar-item-path";
+      pathEl.textContent = sanitizeDisplayPath(g.primaryExePath);
+      pathEl.title = g.primaryExePath;
+
+      const drawer = document.createElement("div");
+      drawer.className = "ar-pids-drawer hidden";
+      if (Array.isArray(g.processes)) {
         g.processes.forEach((proc) => {
           const row = document.createElement("div");
           row.className = "ar-pid-subrow";
@@ -340,80 +407,418 @@
           drawer.appendChild(row);
         });
       }
-      if (toggleBtn && drawer) {
-        toggleBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const willOpen = drawer.classList.contains("hidden");
-          drawer.classList.toggle("hidden", !willOpen);
-          drawer.classList.toggle("is-open", willOpen);
-          toggleBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
-          toggleBtn.textContent = willOpen
-            ? `PIDs (${g.pids.length}) ▴`
-            : `PIDs (${g.pids.length}) ▾`;
-        });
-      }
+      toggleBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const willOpen = drawer.classList.contains("hidden");
+        drawer.classList.toggle("hidden", !willOpen);
+        drawer.classList.toggle("is-open", willOpen);
+        toggleBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+        toggleBtn.textContent = willOpen
+          ? `PIDs (${g.pids.length}) ▴`
+          : `PIDs (${g.pids.length}) ▾`;
+      });
 
-      // Set path safely via textContent to preserve <user> and prevent HTML tag parsing
-      const pathEl = item.querySelector(".ar-item-path");
-      if (pathEl) {
-        pathEl.textContent = sanitizeDisplayPath(g.primaryExePath);
-        pathEl.title = g.primaryExePath;
-      }
+      left.append(nameline, specs, ramTrack, pathEl, drawer);
 
-      // Wire Open Folder button
-      const revealBtn = item.querySelector(".ar-btn-reveal");
-      if (revealBtn) {
-        revealBtn.addEventListener("click", async function (e) {
-          e.stopPropagation();
-          try {
-            if (invoke) {
-              await invoke("storage_reveal", { path: g.primaryExePath });
-            } else {
-              alert("Reveal folder: " + g.primaryExePath);
-            }
-          } catch (err) {
-            alert("Could not open folder: " + err);
-          }
-        });
-      }
+      const actions = document.createElement("div");
+      actions.className = "ar-item-actions";
 
-      // Wire Stop Agent button
-      const stopBtn = item.querySelector(".ar-btn-stop");
-      if (stopBtn) {
-        stopBtn.addEventListener("click", async function (e) {
-          e.stopPropagation();
-          stopBtn.disabled = true;
-          stopBtn.querySelector("span").textContent = "Stopping...";
+      const revealBtn = makeRevealBtn(g.primaryExePath, "Open Folder");
+      const stopBtn = document.createElement("button");
+      stopBtn.className = "ar-btn-stop";
+      stopBtn.type = "button";
+      stopBtn.title = "Safely terminate all child processes for this agent";
+      stopBtn.textContent = "Stop Agent";
+      stopBtn.addEventListener("click", async function (e) {
+        e.stopPropagation();
+        stopBtn.disabled = true;
+        stopBtn.textContent = "Stopping...";
+        item.classList.add("ar-item-swatting");
+        setOculusState("scanning", "TERMINATING AGENT PROCESSES…", `PIDS: ${g.pids.join(", ")}`);
+        try {
+          await invoke("stop_agent_pids", { pids: g.pids });
+          setTimeout(scanAgents, 650);
+        } catch (err) {
+          item.classList.remove("ar-item-swatting");
+          stopBtn.disabled = false;
+          stopBtn.textContent = "Stop Agent";
+          if (els.ticker) els.ticker.textContent = "Could not stop agent: " + err;
+          setOculusState("locked", "TERMINATION REFUSED", "PROCESS LOCKED BY OS");
+        }
+      });
 
-          // Disintegration animation on card
-          item.classList.add("ar-item-swatting");
-
-          // Instant visual feedback on Oculus
-          setOculusState("scanning", "TERMINATING AGENT PROCESSES…", `PIDS: ${g.pids.join(", ")}`);
-
-          try {
-            if (invoke) {
-              await invoke("stop_agent_pids", { pids: g.pids });
-            }
-            setTimeout(async function () {
-              // Re-scan to refresh live state
-              await scanAgents();
-            }, 650);
-          } catch (err) {
-            item.classList.remove("ar-item-swatting");
-            stopBtn.disabled = false;
-            stopBtn.querySelector("span").textContent = "Stop Agent";
-            alert("Could not stop agent: " + err);
-            setOculusState("locked", "TERMINATION REFUSED", "PROCESS LOCKED BY OS");
-          }
-        });
-      }
-
+      actions.append(revealBtn, stopBtn);
+      item.append(left, actions);
       els.groupedList.appendChild(item);
     }
   }
 
-  function updateKpis(groups) {
+  function renderCoverageStrip(inv) {
+    if (!els.coverageStrip) return;
+    if (!inv || !Array.isArray(inv.coverage)) {
+      els.coverageStrip.classList.add("hidden");
+      return;
+    }
+
+    els.coverageStrip.classList.remove("hidden");
+    const rows = inv.coverage;
+    const incompleteRows = rows.filter((r) => r && r.state !== "Checked");
+    const hasIncomplete = incompleteRows.length > 0 || (inv.incomplete_items && inv.incomplete_items.length > 0);
+    const checkedCount = rows.length - incompleteRows.length;
+
+    if (els.coverageBadge) {
+      els.coverageBadge.classList.remove("is-complete", "is-incomplete");
+      if (hasIncomplete) {
+        els.coverageBadge.textContent = `INCOMPLETE (${checkedCount}/${rows.length} CHECKED)`;
+        els.coverageBadge.classList.add("is-incomplete");
+      } else {
+        els.coverageBadge.textContent = `COVERAGE COMPLETE (${checkedCount}/${rows.length})`;
+        els.coverageBadge.classList.add("is-complete");
+      }
+    }
+
+    if (els.coverageSummary) {
+      els.coverageSummary.textContent = hasIncomplete
+        ? "Some agent audit areas are partial or skipped (see INCOMPLETE panel below)."
+        : "All local agent folders, MCP configs, secret checks, extensions & persistence layers checked.";
+    }
+
+    if (els.coverageMeta) {
+      els.coverageMeta.textContent = [
+        `${(inv.installed_folders || []).length} installed`,
+        `${(inv.mcp_servers || []).length} MCP`,
+        `${(inv.secret_exposures || []).length} masked secrets`,
+        `${(inv.editor_extensions || []).length} extensions`,
+        `${(inv.persistence_hooks || []).length} persistence`,
+      ].join(" · ");
+    }
+
+    if (els.coverageChips) {
+      els.coverageChips.replaceChildren();
+      for (const row of rows) {
+        const isOk = row.state === "Checked";
+        const chip = document.createElement("span");
+        chip.className = "vr-cov-chip " + (isOk ? "is-ok" : "is-warn");
+        chip.textContent = `${row.area}: ${row.detail}`;
+        chip.title = row.detail;
+        els.coverageChips.appendChild(chip);
+      }
+    }
+  }
+
+  function appendEmptyMessage(container, msg) {
+    const div = document.createElement("div");
+    div.className = "ar-empty-subrow";
+    div.textContent = msg;
+    container.appendChild(div);
+  }
+
+  function renderInventoryPanels(inv) {
+    if (!els.inventoryPanels) return;
+    if (!inv) {
+      els.inventoryPanels.classList.add("hidden");
+      return;
+    }
+
+    els.inventoryPanels.classList.remove("hidden");
+    const mcpServers = inv.mcp_servers || [];
+    const secrets = inv.secret_exposures || [];
+    const installed = inv.installed_folders || [];
+    const extensions = inv.editor_extensions || [];
+    const persistence = inv.persistence_hooks || [];
+    const incomplete = inv.incomplete_items || [];
+
+    // 1. MCP Servers
+    if (els.mcpBadge) els.mcpBadge.textContent = `${mcpServers.length} server${mcpServers.length === 1 ? "" : "s"}`;
+    if (els.mcpList) {
+      els.mcpList.replaceChildren();
+      if (mcpServers.length === 0) {
+        appendEmptyMessage(els.mcpList, "No MCP server definitions found in standard client configs or selected workspace.");
+      } else {
+        for (const s of mcpServers) {
+          const card = document.createElement("div");
+          card.className = "ar-grouped-item ar-inv-item";
+
+          const left = document.createElement("div");
+          left.className = "ar-item-left";
+
+          const top = document.createElement("div");
+          top.className = "ar-item-nameline";
+
+          const nm = document.createElement("span");
+          nm.className = "ar-agent-name";
+          nm.textContent = s.name;
+
+          const tr = document.createElement("span");
+          tr.className = "ar-badge-type ar-type-server";
+          tr.textContent = (s.transport || "unknown").toUpperCase();
+
+          top.append(nm, tr, createEvidencePill(s.evidence));
+
+          const cmdEl = document.createElement("div");
+          cmdEl.className = "ar-item-path";
+          const argStr = Array.isArray(s.args) && s.args.length ? " " + s.args.join(" ") : "";
+          cmdEl.textContent = `${s.command || "(no command)"}${argStr}`;
+
+          const srcEl = document.createElement("div");
+          srcEl.className = "ar-meta-subline";
+          srcEl.textContent = "Source: " + sanitizeDisplayPath(s.source_file);
+          srcEl.title = s.source_file;
+
+          const factsRow = document.createElement("div");
+          factsRow.className = "ar-chips-row";
+          for (const fact of s.observed_facts || []) {
+            const fc = document.createElement("span");
+            fc.className = "ar-fact-chip";
+            fc.textContent = fact;
+            factsRow.appendChild(fc);
+          }
+          for (const envKey of s.env_var_names || []) {
+            const ec = document.createElement("span");
+            ec.className = "ar-env-chip";
+            ec.textContent = "ENV: " + envKey;
+            factsRow.appendChild(ec);
+          }
+
+          left.append(top, cmdEl, srcEl, factsRow);
+          const actions = document.createElement("div");
+          actions.className = "ar-item-actions";
+          actions.appendChild(makeRevealBtn(s.source_file, "Reveal Config"));
+
+          card.append(left, actions);
+          els.mcpList.appendChild(card);
+        }
+      }
+    }
+
+    // 2. Masked Secret Exposure Audit
+    if (els.secretsBadge) els.secretsBadge.textContent = `${secrets.length} found (masked)`;
+    if (els.secretsList) {
+      els.secretsList.replaceChildren();
+      if (secrets.length === 0) {
+        appendEmptyMessage(els.secretsList, "No key-like secret values detected in audited agent configs or workspace .env files.");
+      } else {
+        for (const sec of secrets) {
+          const card = document.createElement("div");
+          card.className = "ar-grouped-item ar-inv-item ar-sec-item";
+
+          const left = document.createElement("div");
+          left.className = "ar-item-left";
+
+          const top = document.createElement("div");
+          top.className = "ar-item-nameline";
+
+          const kt = document.createElement("span");
+          kt.className = "ar-agent-name";
+          kt.textContent = sec.key_type;
+
+          const st = document.createElement("span");
+          st.className = "ar-secret-masked-pill";
+          st.textContent = (sec.status || "found, masked").toUpperCase();
+
+          top.append(kt, st, createEvidencePill(sec.evidence));
+
+          if (sec.variable_name) {
+            const vp = document.createElement("span");
+            vp.className = "ar-env-chip";
+            vp.textContent = "Key: " + sec.variable_name;
+            top.appendChild(vp);
+          }
+
+          const pathEl = document.createElement("div");
+          pathEl.className = "ar-item-path";
+          const lineSuffix = sec.line_number ? ` (line ${sec.line_number})` : "";
+          pathEl.textContent = sanitizeDisplayPath(sec.file_path) + lineSuffix;
+          pathEl.title = sec.file_path;
+
+          left.append(top, pathEl);
+          const actions = document.createElement("div");
+          actions.className = "ar-item-actions";
+          actions.appendChild(makeRevealBtn(sec.file_path, "Reveal File"));
+
+          card.append(left, actions);
+          els.secretsList.appendChild(card);
+        }
+      }
+    }
+
+    // 3. Installed Agent Folders
+    if (els.installedBadge) els.installedBadge.textContent = `${installed.length} folder${installed.length === 1 ? "" : "s"}`;
+    if (els.installedList) {
+      els.installedList.replaceChildren();
+      if (installed.length === 0) {
+        appendEmptyMessage(els.installedList, "No documented AI agent home/config folders found in this user profile.");
+      } else {
+        for (const f of installed) {
+          const card = document.createElement("div");
+          card.className = "ar-grouped-item ar-inv-item";
+
+          const left = document.createElement("div");
+          left.className = "ar-item-left";
+
+          const top = document.createElement("div");
+          top.className = "ar-item-nameline";
+
+          const lbl = document.createElement("span");
+          lbl.className = "ar-agent-name";
+          lbl.textContent = f.label;
+
+          const sc = document.createElement("span");
+          sc.className = "ar-spec-pill";
+          sc.textContent = f.size_class;
+
+          top.append(lbl, sc, createEvidencePill(f.evidence));
+
+          const specs = document.createElement("div");
+          specs.className = "ar-meta-subline";
+          specs.textContent = `${f.entry_count} entries · Last modified: ${formatUnixTime(f.last_modified_unix)} · Conversation history never read`;
+
+          const pathEl = document.createElement("div");
+          pathEl.className = "ar-item-path";
+          pathEl.textContent = sanitizeDisplayPath(f.path);
+          pathEl.title = f.path;
+
+          left.append(top, specs, pathEl);
+          const actions = document.createElement("div");
+          actions.className = "ar-item-actions";
+          actions.appendChild(makeRevealBtn(f.path, "Open Folder"));
+
+          card.append(left, actions);
+          els.installedList.appendChild(card);
+        }
+      }
+    }
+
+    // 4. Editor AI Extensions & Agent Persistence
+    const extPersistTotal = extensions.length + persistence.length;
+    if (els.extPersistBadge) els.extPersistBadge.textContent = `${extPersistTotal} item${extPersistTotal === 1 ? "" : "s"}`;
+    if (els.extPersistList) {
+      els.extPersistList.replaceChildren();
+      if (extPersistTotal === 0) {
+        appendEmptyMessage(els.extPersistList, "No AI coding editor extensions or agent startup persistence hooks detected.");
+      } else {
+        for (const ext of extensions) {
+          const card = document.createElement("div");
+          card.className = "ar-grouped-item ar-inv-item";
+
+          const left = document.createElement("div");
+          left.className = "ar-item-left";
+
+          const top = document.createElement("div");
+          top.className = "ar-item-nameline";
+
+          const ed = document.createElement("span");
+          ed.className = "ar-badge-type ar-type-agent";
+          ed.textContent = (ext.editor || "EDITOR").toUpperCase();
+
+          const dn = document.createElement("span");
+          dn.className = "ar-agent-name";
+          dn.textContent = `${ext.display_name} (${ext.extension_id} v${ext.version})`;
+
+          top.append(dn, ed, createEvidencePill(ext.evidence));
+
+          const pathEl = document.createElement("div");
+          pathEl.className = "ar-item-path";
+          pathEl.textContent = sanitizeDisplayPath(ext.manifest_path);
+          pathEl.title = ext.manifest_path;
+
+          left.append(top, pathEl);
+          const actions = document.createElement("div");
+          actions.className = "ar-item-actions";
+          actions.appendChild(makeRevealBtn(ext.manifest_path, "Reveal Manifest"));
+
+          card.append(left, actions);
+          els.extPersistList.appendChild(card);
+        }
+
+        for (const hook of persistence) {
+          const card = document.createElement("div");
+          card.className = "ar-grouped-item ar-inv-item";
+
+          const left = document.createElement("div");
+          left.className = "ar-item-left";
+
+          const top = document.createElement("div");
+          top.className = "ar-item-nameline";
+
+          const nm = document.createElement("span");
+          nm.className = "ar-agent-name";
+          nm.textContent = hook.name;
+
+          const src = document.createElement("span");
+          src.className = "ar-badge-type ar-type-server";
+          src.textContent = `${hook.source} · ${hook.matched_agent}`;
+
+          top.append(nm, src, createEvidencePill(hook.evidence));
+
+          const cmdEl = document.createElement("div");
+          cmdEl.className = "ar-item-path";
+          cmdEl.textContent = sanitizeDisplayPath(hook.command || hook.location);
+          cmdEl.title = hook.command || hook.location || "";
+
+          left.append(top, cmdEl);
+          if (hook.location && hook.location !== hook.command) {
+            const locEl = document.createElement("div");
+            locEl.className = "ar-meta-subline";
+            locEl.textContent = "Location: " + sanitizeDisplayPath(hook.location);
+            locEl.title = hook.location;
+            left.appendChild(locEl);
+          }
+
+          if (hook.location && /^[A-Za-z]:[\\/]/.test(hook.location)) {
+            const actions = document.createElement("div");
+            actions.className = "ar-item-actions";
+            actions.appendChild(makeRevealBtn(hook.location, "Reveal Entry"));
+            card.append(left, actions);
+          } else {
+            card.append(left);
+          }
+          els.extPersistList.appendChild(card);
+        }
+      }
+    }
+
+    // 5. INCOMPLETE section
+    if (els.incompleteCard && els.incompleteList && els.incompleteBadge) {
+      els.incompleteList.replaceChildren();
+      if (incomplete.length === 0) {
+        els.incompleteCard.classList.add("hidden");
+      } else {
+        els.incompleteCard.classList.remove("hidden");
+        els.incompleteBadge.textContent = `${incomplete.length} item${incomplete.length === 1 ? "" : "s"}`;
+        for (const inc of incomplete) {
+          const row = document.createElement("div");
+          row.className = "ar-incomplete-row";
+
+          const left = document.createElement("div");
+          left.className = "ar-item-left";
+
+          const top = document.createElement("div");
+          top.className = "ar-item-nameline";
+          const areaBadge = document.createElement("span");
+          areaBadge.className = "vr-manual-pill";
+          areaBadge.textContent = inc.area;
+          const evUnknown = createEvidencePill({ level: "Unknown", detail: inc.reason });
+          top.append(areaBadge, evUnknown);
+
+          const pEl = document.createElement("div");
+          pEl.className = "ar-item-path";
+          pEl.textContent = sanitizeDisplayPath(inc.path);
+          pEl.title = inc.path;
+
+          const rEl = document.createElement("div");
+          rEl.className = "ar-meta-subline";
+          rEl.textContent = inc.reason;
+
+          left.append(top, pEl, rEl);
+          row.appendChild(left);
+          els.incompleteList.appendChild(row);
+        }
+      }
+    }
+  }
+
+  function updateKpis(groups, inv) {
     const totalAgents = groups.length;
     let totalProcs = 0;
     let totalRam = 0;
@@ -427,16 +832,14 @@
       }
     }
 
+    const secretCount = inv && Array.isArray(inv.secret_exposures) ? inv.secret_exposures.length : 0;
+
     if (els.kpiAgents) els.kpiAgents.textContent = totalAgents;
     if (els.kpiProcsMem) els.kpiProcsMem.textContent = totalProcs + " procs · " + totalRam + " MB";
     if (els.kpiUnverified) els.kpiUnverified.textContent = unverifiedCount;
 
     if (els.kpiTrustCard) {
-      if (unverifiedCount > 0) {
-        els.kpiTrustCard.classList.add("has-unverified");
-      } else {
-        els.kpiTrustCard.classList.remove("has-unverified");
-      }
+      els.kpiTrustCard.classList.toggle("has-unverified", unverifiedCount > 0 || secretCount > 0);
     }
   }
 
@@ -446,45 +849,68 @@
     cacheEls();
     setOculusState("idle");
 
-    if (els.scanBtn) {
-      els.scanBtn.disabled = true;
-    }
-    if (els.scanBtnText) {
-      els.scanBtnText.textContent = "Scanning Memory...";
-    }
+    if (els.scanBtn) els.scanBtn.disabled = true;
+    if (els.scanBtnText) els.scanBtnText.textContent = "Scanning Agents & Configs...";
 
     renderSonarBlips([]);
     setOculusState("scanning");
-    setProgress(25, "Enumerating process memory & handles...");
+    setProgress(25, "Enumerating running agents, installed homes & MCP configs...");
     if (els.agentsCard && els.groupedList) {
       if (els.idleCard) els.idleCard.classList.add("hidden");
       if (els.cleanCard) els.cleanCard.classList.add("hidden");
       els.agentsCard.classList.remove("hidden");
-      els.groupedList.innerHTML =
-        '<div class="cure-shimmer-card"><div class="cure-shimmer-bar"></div></div>' +
-        '<div class="cure-shimmer-card"><div class="cure-shimmer-bar"></div></div>';
+      els.groupedList.replaceChildren();
+      for (let i = 0; i < 2; i++) {
+        const skCard = document.createElement("div");
+        skCard.className = "cure-shimmer-card";
+        const skBar = document.createElement("div");
+        skBar.className = "cure-shimmer-bar";
+        skCard.appendChild(skBar);
+        els.groupedList.appendChild(skCard);
+      }
     }
 
     try {
       const data = await fetchRadarData();
-      setProgress(75, "Validating Authenticode signatures & identities...");
+      setProgress(75, "Auditing secret exposure masks, editor extensions & coverage...");
 
       const groups = groupProcesses(data);
+      const inv = (data && data.inventory) || null;
       lastGroups = groups;
-      updateKpis(groups);
+      lastInventory = inv;
 
-      // Hide idle state
+      updateKpis(groups, inv);
+      renderCoverageStrip(inv);
+      renderInventoryPanels(inv);
+
+      if (els.lastChecked) {
+        const ts = (inv && inv.last_checked_unix) || (data && data.generated_unix);
+        els.lastChecked.textContent = "Last checked: " + formatUnixTime(ts);
+      }
+
       if (els.idleCard) els.idleCard.classList.add("hidden");
 
+      const invCount = inv
+        ? (inv.installed_folders || []).length +
+          (inv.mcp_servers || []).length +
+          (inv.secret_exposures || []).length +
+          (inv.editor_extensions || []).length +
+          (inv.persistence_hooks || []).length
+        : 0;
+
       if (groups.length === 0) {
-        // Zero active agents
         renderSonarBlips([]);
         if (els.cleanCard) els.cleanCard.classList.remove("hidden");
         if (els.agentsCard) els.agentsCard.classList.add("hidden");
-        setOculusState("clean", "AI RADAR: ZERO AGENTS (CLEAN)", "ALL SYSTEMS SECURED");
-        setProgress(100, "Scan complete — zero active AI agents or model servers in memory");
+        if (els.cleanTitle) els.cleanTitle.textContent = "No Active AI Agents Running";
+        if (els.cleanSub) {
+          els.cleanSub.textContent = invCount > 0
+            ? `Zero running agent processes in memory. See read-only config inventory below (${invCount} item(s) observed).`
+            : "Zero background coding agents, local LLM servers, or automation bots detected in memory.";
+        }
+        setOculusState("clean", "AI RADAR: 0 ACTIVE PROCESSES", invCount > 0 ? "INVENTORY LOADED BELOW" : "NO AGENTS RUNNING");
+        setProgress(100, `Scan complete — 0 running processes · ${invCount} inventory item(s) checked`);
       } else {
-        // Active agents detected
         if (els.cleanCard) els.cleanCard.classList.add("hidden");
         if (els.agentsCard) els.agentsCard.classList.remove("hidden");
         renderGroupedCards(groups);
@@ -492,13 +918,18 @@
 
         const unverified = groups.filter((g) => g.trust !== "verified").length;
         const totalProcs = groups.reduce((acc, g) => acc + g.pids.length, 0);
+        const mcpCount = inv && inv.mcp_servers ? inv.mcp_servers.length : 0;
+        const secCount = inv && inv.secret_exposures ? inv.secret_exposures.length : 0;
 
-        // ALWAYS switch Oculus to RED ALERT (locked) when ANY active agent is found!
-        const alertLabel = `TARGET LOCKED: ${groups.length} AGENT(S) DETECTED`;
-        const alertSub = unverified > 0 ? `${unverified} UNSIGNED / THREAT RISK` : `${totalProcs} PROCESSES MONITORED`;
+        const alertLabel = `TARGET LOCKED: ${groups.length} AGENT(S) ACTIVE`;
+        const alertSub = secCount > 0
+          ? `${secCount} MASKED SECRET(S) · ${mcpCount} MCP SERVER(S)`
+          : `${totalProcs} PROCESSES · ${mcpCount} MCP SERVER(S)`;
         setOculusState("locked", alertLabel, alertSub);
-
-        setProgress(100, `Scan complete — ${groups.length} agent(s) detected across ${totalProcs} processes`);
+        setProgress(
+          100,
+          `Scan complete — ${groups.length} active agent(s), ${mcpCount} MCP server(s), ${secCount} masked secret finding(s)`
+        );
       }
     } catch (err) {
       renderSonarBlips([]);
@@ -513,34 +944,34 @@
       setOculusState("idle");
     } finally {
       isScanning = false;
-      if (els.scanBtn) {
-        els.scanBtn.disabled = false;
-      }
-      if (els.scanBtnText) {
-        els.scanBtnText.textContent = "Scan Active Agents";
-      }
+      if (els.scanBtn) els.scanBtn.disabled = false;
+      if (els.scanBtnText) els.scanBtnText.textContent = "Scan Active Agents";
     }
   }
 
   function wire() {
     cacheEls();
-
-
+    updateWsChip();
 
     if (els.scanBtn) {
-      els.scanBtn.addEventListener("click", function () {
-        scanAgents();
+      els.scanBtn.addEventListener("click", scanAgents);
+    }
+    if (els.pickWsBtn) {
+      els.pickWsBtn.addEventListener("click", pickWorkspaceFolder);
+    }
+    if (els.wsClear) {
+      els.wsClear.addEventListener("click", function () {
+        selectedWorkspace = "";
+        updateWsChip();
       });
     }
   }
 
-  // Export module globally
   window.CureAgentRadar = {
     refresh: function () {
       cacheEls();
-      // Keep honest idle state or last scanned snapshot — do NOT auto-scan
       if (lastGroups) {
-        updateKpis(lastGroups);
+        updateKpis(lastGroups, lastInventory);
       }
     },
     scan: scanAgents,

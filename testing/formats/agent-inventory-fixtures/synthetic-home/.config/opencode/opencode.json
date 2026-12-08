@@ -1,0 +1,11 @@
+{
+  "mcp": {
+    "opencode-local": {
+      "type": "local",
+      "command": ["node", "D:\\Sandbox\\opencode-server.js"],
+      "environment": {
+        "OPENCODE_MODE": "fixture"
+      }
+    }
+  }
+}

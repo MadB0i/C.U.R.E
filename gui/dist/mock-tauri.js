@@ -1874,7 +1874,9 @@
     }
   } catch (_) {}
 
-  function mockAgentRadar() {
+  function mockAgentRadar(workspaceFolder) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hasWs = !!(workspaceFolder && String(workspaceFolder).trim());
     const opencodeProcess = {
       pid: 6214,
       name: "opencode.exe",
@@ -1930,6 +1932,135 @@
         "A running process does not prove that an agent is generating code or executing tasks.",
         "Synthetic demo data. No process on this machine is inspected.",
       ],
+      inventory: {
+        last_checked_unix: nowSec,
+        workspace_dir: hasWs ? String(workspaceFolder) : null,
+        installed_folders: [
+          {
+            agent_id: "claude",
+            label: "Claude Code",
+            path: "C:\\Users\\demo\\.claude",
+            last_modified_unix: nowSec - 1800,
+            size_bytes: 245760,
+            size_class: "Small (< 1 MB)",
+            entry_count: 14,
+            metadata_truncated: false,
+            evidence: {
+              level: "Observed",
+              detail: "Observed directory metadata at C:\\Users\\demo\\.claude (Small (< 1 MB), 14 entries; conversation contents not read)",
+            },
+          },
+          {
+            agent_id: "codex",
+            label: "Codex CLI",
+            path: "C:\\Users\\demo\\.codex",
+            last_modified_unix: nowSec - 3600,
+            size_bytes: 51200,
+            size_class: "Small (< 1 MB)",
+            entry_count: 6,
+            metadata_truncated: false,
+            evidence: {
+              level: "Observed",
+              detail: "Observed directory metadata at C:\\Users\\demo\\.codex (Small (< 1 MB), 6 entries; conversation contents not read)",
+            },
+          },
+        ],
+        mcp_servers: [
+          {
+            name: "filesystem",
+            source_file: "C:\\Users\\demo\\AppData\\Roaming\\Claude\\claude_desktop_config.json",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\demo\\src"],
+            env_var_names: ["OPENAI_API_KEY"],
+            observed_facts: [
+              "Launcher: npx",
+              "Args contain filesystem path on drive C:\\",
+              "Env var names configured (1): OPENAI_API_KEY (values omitted)",
+            ],
+            evidence: {
+              level: "Observed",
+              detail: "Parsed read-only MCP config 'filesystem' from claude_desktop_config.json (transport: stdio, command never executed)",
+            },
+          },
+          {
+            name: "docs-sse",
+            source_file: "C:\\Users\\demo\\.codex\\config.toml",
+            transport: "sse",
+            command: "https://docs.example.invalid",
+            args: [],
+            env_var_names: ["DOCS_TOKEN"],
+            observed_facts: [
+              "Remote URL present (https://docs.example.invalid)",
+              "Env var names configured (1): DOCS_TOKEN (values omitted)",
+            ],
+            evidence: {
+              level: "Observed",
+              detail: "Parsed read-only MCP config 'docs-sse' from config.toml (transport: sse, command never executed)",
+            },
+          },
+        ],
+        secret_exposures: [
+          {
+            key_type: "OpenAI-style API Key",
+            variable_name: "OPENAI_API_KEY",
+            file_path: hasWs ? String(workspaceFolder) + "\\.env" : "C:\\Users\\demo\\AppData\\Roaming\\Claude\\claude_desktop_config.json",
+            line_number: 8,
+            status: "found, masked",
+            evidence: {
+              level: "Observed",
+              detail: "Observed OpenAI-style API Key in variable 'OPENAI_API_KEY' (found, masked)",
+            },
+          },
+        ],
+        editor_extensions: [
+          {
+            editor: "VS Code",
+            extension_id: "github.copilot",
+            display_name: "GitHub Copilot",
+            publisher: "github",
+            version: "1.250.0",
+            manifest_path: "C:\\Users\\demo\\.vscode\\extensions\\github.copilot\\package.json",
+            evidence: {
+              level: "Observed",
+              detail: "Observed VS Code extension manifest github.copilot v1.250.0",
+            },
+          },
+        ],
+        persistence_hooks: [
+          {
+            name: "OpenCodeAgent",
+            source: "startup-folder",
+            location: "C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\opencode.lnk",
+            command: "C:\\Users\\demo\\AppData\\Local\\Programs\\opencode\\opencode.exe --api-key ***",
+            matched_agent: "OpenCode",
+            evidence: {
+              level: "Observed",
+              detail: "Observed StartupFolder entry 'OpenCodeAgent' referencing 'OpenCode'",
+            },
+          },
+        ],
+        coverage: [
+          { area: "Installed agent folders", state: "Checked", detail: "2 agent config folder(s) inventoried" },
+          { area: "MCP server configs", state: "Checked", detail: "2 server(s) read across 2 config(s)" },
+          {
+            area: "Secret exposure audit",
+            state: hasWs ? "Checked" : { Partial: { skipped: 0 } },
+            detail: hasWs ? "Workspace .env audited; 1 masked exposure(s)" : "Workspace .env not checked (no folder chosen)",
+          },
+          { area: "Editor AI extensions", state: "Checked", detail: "1 AI extension(s) found" },
+          { area: "Agent persistence hooks", state: "Checked", detail: "1 agent-related entry" },
+        ],
+        incomplete_items: hasWs
+          ? []
+          : [
+              {
+                area: "Workspace .env audit",
+                path: "(none selected)",
+                reason: "Pick a workspace folder above to audit project-level .mcp.json and .env secrets",
+              },
+            ],
+      },
     };
   }
 
@@ -3061,7 +3192,7 @@
             });
           case "agent_radar":
             return delay(120).then(function () {
-              return mockAgentRadar();
+              return mockAgentRadar(args && (args.workspaceFolder || args.workspace_folder));
             });
           case "flight_start": {
             const requested = String((args && args.workspace) || "").trim();

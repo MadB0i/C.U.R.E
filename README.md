@@ -9,7 +9,7 @@
   <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Rust-2021_Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021"></a>
   <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Tauri-v2_Desktop-24C8D8?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2"></a>
   <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Privacy-Zero_Telemetry-10B981?style=for-the-badge" alt="Zero Telemetry"></a>
-  <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Tests-670+_Passing-success?style=for-the-badge" alt="670+ Tests Passing"></a>
+  <a href="https://github.com/MadB0i/C.U.R.E"><img src="https://img.shields.io/badge/Tests-680+_Passing-success?style=for-the-badge" alt="680+ Tests Passing"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License"></a>
 </p>
 
@@ -125,7 +125,7 @@ cargo run --release -p cure_cli -- scan
 
 ## 🧪 Comprehensive Verification Suite
 
-C.U.R.E is backed by **670+ automated unit, integration, and sealed-sandbox tests** (`674` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
+C.U.R.E is backed by **680+ automated unit, integration, and sealed-sandbox tests** (`684` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
 
 ```powershell
 # Run all workspace & GUI tests

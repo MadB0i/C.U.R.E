@@ -5279,6 +5279,7 @@ struct AgentRadarDto {
     monitoring: Option<agent::FlightSession>,
     windows: Option<agent::WindowsChanges>,
     notes: Vec<String>,
+    inventory: agent::AgentInventoryReport,
 }
 
 #[derive(Serialize, Clone)]
@@ -5454,7 +5455,10 @@ fn agent_state_for(
 }
 
 #[tauri::command]
-async fn agent_radar(state: State<'_, AgentState>) -> Result<AgentRadarDto, String> {
+async fn agent_radar(
+    state: State<'_, AgentState>,
+    workspace_folder: Option<String>,
+) -> Result<AgentRadarDto, String> {
     let session = state
         .recorder
         .lock()
@@ -5475,8 +5479,16 @@ async fn agent_radar(state: State<'_, AgentState>) -> Result<AgentRadarDto, Stri
         .map_err(|_| "Windows change state is unavailable".to_string())?
         .clone();
 
+    let ws_path = workspace_folder
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
     tokio::task::spawn_blocking(move || {
         let processes = agent::enumerate_agent_processes();
+        let inv_cfg = agent::AgentScanConfig::from_env(ws_path);
+        let persistence_entries = collect_persistence_entries();
+        let inventory = agent::scan_agent_inventory(&inv_cfg, &persistence_entries);
         let mut panels = Vec::new();
         for kind in agent::AgentKind::ALL {
             let own: Vec<AgentProcessDto> = processes
@@ -5560,6 +5572,7 @@ async fn agent_radar(state: State<'_, AgentState>) -> Result<AgentRadarDto, Stri
             monitoring: session,
             windows,
             notes,
+            inventory,
         })
     })
     .await
