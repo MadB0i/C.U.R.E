@@ -1,5 +1,11 @@
 """Screenshot capture for the evidence-level UI states (TASK 1B follow-up).
 
+DEPRECATION / TASK 2 NOTE:
+  This script targets the Task 1B Overview/Investigate layout (#view-overview,
+  #results-view, #evidence-inspector, .review-card), which is hidden in the
+  current 3-tab shell pending Task 2 merge. Update selectors once Task 2 merges
+  the Investigate/Evidence inspector controls into the 3-tab UI.
+
 Runs the LABELLED MOCK backend (gui/dist-demo/index.html) in headless
 Chromium — no real scan, no host files touched. Captures:
 
@@ -85,7 +91,8 @@ def main():
         # 03 — process table (sweep mock), score chips + evidence column
         ctx, page = open_page(browser, __CURE_MOCK_SWEEP=True)
         run_scan(page)
-        page.locator("#nav-processes").click()
+        # Stage UI-06 moved processes into the Investigate lenses bar (#lens-btn-processes).
+        page.locator("#lens-btn-processes").click()
         expect(page.locator("#proc-rows tr").first).to_be_visible(timeout=15000)
         page.screenshot(path=str(OUT / "03-process-table-evidence.png"))
         ctx.close()

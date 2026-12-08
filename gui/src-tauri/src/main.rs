@@ -232,6 +232,129 @@ struct RansomFoundEvent {
 
 // File heuristic sweep now lives in `cure_core::scanners::file_sweep` (shared with CLI).
 
+fn is_protected_os_or_program_root(file_path: &str) -> bool {
+    let norm = file_path.trim().replace('\\', "/").to_ascii_lowercase();
+    let clean = norm
+        .strip_prefix("//?/")
+        .unwrap_or(&norm)
+        .trim_end_matches('/');
+    if clean.is_empty() || (clean.len() <= 2 && clean.ends_with(':')) {
+        return true;
+    }
+
+    let is_under_root = |root: &str| -> bool {
+        let r = root.trim().replace('\\', "/").to_ascii_lowercase();
+        let r = r.strip_prefix("//?/").unwrap_or(&r).trim_end_matches('/');
+        !r.is_empty() && (clean == r || clean.starts_with(&format!("{r}/")))
+    };
+
+    for var in [
+        "SystemRoot",
+        "windir",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            if is_under_root(&val) {
+                return true;
+            }
+        }
+    }
+
+    let bytes = clean.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        let after_drive = &clean[3..];
+        if after_drive == "windows"
+            || after_drive.starts_with("windows/")
+            || after_drive == "program files"
+            || after_drive.starts_with("program files/")
+            || after_drive == "program files (x86)"
+            || after_drive.starts_with("program files (x86)/")
+        {
+            return true;
+        }
+    }
+
+    clean.contains("/windows/system32") || clean.contains("/windows/syswow64")
+}
+
+fn validate_threat_delete_path(file_path: &str) -> Result<Option<PathBuf>, String> {
+    if file_path.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let path = PathBuf::from(file_path);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(
+            "Refused to delete path containing parent directory traversal (..)".to_string(),
+        );
+    }
+    if !path.is_absolute() {
+        return Err("Refused to delete relative file path".to_string());
+    }
+    if cure_core::risk::is_cure_binary_name(file_path) {
+        return Err("Refused to delete C.U.R.E system binary (self-protection)".to_string());
+    }
+    if is_protected_os_or_program_root(file_path) {
+        return Err("Refused to delete protected Windows or Program Files path".to_string());
+    }
+    if cure_core::quarantine::is_protected_system_file(&path) {
+        return Err("Refused to delete protected Windows system path".to_string());
+    }
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(md) => {
+            if cure_core::storage::fsx::is_reparse_point(&md) {
+                return Err("Refused to delete symlink or reparse point".to_string());
+            }
+            if !md.is_file() {
+                return Err("Refused to delete non-regular file or directory".to_string());
+            }
+            Ok(Some(path))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Cannot inspect target file: {e}")),
+    }
+}
+
+fn validate_threat_kill_pid(
+    pid: u32,
+    current_pid: u32,
+    live_proc: Option<&ProcessInfo>,
+    is_detected_agent: bool,
+) -> Result<bool, String> {
+    if pid <= 4 || pid == current_pid {
+        return Err(format!(
+            "Refused to terminate protected or self process PID {pid}"
+        ));
+    }
+    let Some(proc_info) = live_proc else {
+        return Ok(is_detected_agent);
+    };
+    if cure_core::risk::is_cure_binary_name(&proc_info.name)
+        || cure_core::operator::is_critical_system_process(pid, &proc_info.name)
+    {
+        return Err(format!(
+            "Refused to terminate protected process {} (PID {pid})",
+            proc_info.name
+        ));
+    }
+    if !proc_info.exe_path.is_empty()
+        && (cure_core::quarantine::is_protected_system_file(Path::new(&proc_info.exe_path))
+            || (!is_detected_agent && is_protected_os_or_program_root(&proc_info.exe_path)))
+    {
+        return Err(format!(
+            "Refused to terminate protected system/application process {} (PID {pid})",
+            proc_info.name
+        ));
+    }
+    Ok(true)
+}
+
 #[tauri::command]
 async fn delete_threat_entry(
     id: String,
@@ -239,60 +362,50 @@ async fn delete_threat_entry(
     pid: Option<u32>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        // 1. Terminate process if PID provided
+        // 1. Validate target file path before taking any destructive action
+        let verified_target = validate_threat_delete_path(&file_path)?;
+
+        // 2. Validate & terminate process if PID provided
         if let Some(p) = pid {
-            if p > 4 {
+            let current_pid = std::process::id();
+            let live_procs = cure_core::process_scan::enumerate_processes();
+            let live_proc = live_procs.iter().find(|proc_item| proc_item.pid == p);
+            let is_detected_agent = cure_core::agent::detection::enumerate_agent_processes()
+                .iter()
+                .any(|a| a.pid == p);
+            if validate_threat_kill_pid(p, current_pid, live_proc, is_detected_agent)? {
                 let _ = kill_process_by_pid(p);
             }
         }
 
-        // 2. Permanently delete file from disk
-        if !file_path.trim().is_empty() {
-            let path = PathBuf::from(&file_path);
-            if path.exists() {
-                if cure_core::risk::is_cure_binary_name(&file_path) {
-                    return Err(
-                        "Refused to delete C.U.R.E system binary (self-protection)".to_string()
-                    );
-                }
-                let lower = file_path.to_ascii_lowercase();
-                if lower.contains("windows\\system32")
-                    || lower.contains("windows\\syswow64")
-                    || lower == "c:\\windows"
-                    || lower == "c:\\"
-                {
-                    return Err("Refused to delete protected Windows system path".to_string());
-                }
+        // 3. Permanently delete verified regular file from disk
+        if let Some(path) = verified_target {
+            // Clear read-only permissions if needed
+            if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+                let mut perms = metadata.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&path, perms);
+            }
 
-                // Clear read-only permissions if needed
-                if let Ok(metadata) = std::fs::metadata(&path) {
-                    let mut perms = metadata.permissions();
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    perms.set_readonly(false);
-                    let _ = std::fs::set_permissions(&path, perms);
-                }
-
-                let mut deleted = false;
-                let mut last_err = String::new();
-                for attempt in 0..5 {
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => {
-                            deleted = true;
-                            break;
-                        }
-                        Err(e) => {
-                            last_err = e.to_string();
-                            std::thread::sleep(std::time::Duration::from_millis(
-                                60 * (attempt + 1),
-                            ));
-                        }
+            let mut deleted = false;
+            let mut last_err = String::new();
+            for attempt in 0..5 {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        deleted = true;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                        std::thread::sleep(std::time::Duration::from_millis(60 * (attempt + 1)));
                     }
                 }
-                if !deleted {
-                    return Err(format!(
-                        "File is locked by an external process or active antivirus: {last_err}"
-                    ));
-                }
+            }
+            if !deleted {
+                return Err(format!(
+                    "File is locked by an external process or active antivirus: {last_err}"
+                ));
             }
         }
 
@@ -2943,6 +3056,46 @@ fn operator_agent_end_process(
     )
 }
 
+fn is_safe_agent_stop_target(
+    pid: u32,
+    current_pid: u32,
+    live_name: Option<&str>,
+    detected_agent_name: Option<&str>,
+) -> bool {
+    if pid <= 4 || pid == current_pid {
+        return false;
+    }
+    let Some(agent_name) = detected_agent_name else {
+        return false;
+    };
+    if cure_core::risk::is_cure_binary_name(agent_name)
+        || cure_core::operator::is_critical_system_process(pid, agent_name)
+    {
+        return false;
+    }
+    if let Some(name) = live_name {
+        if cure_core::risk::is_cure_binary_name(name)
+            || cure_core::operator::is_critical_system_process(pid, name)
+        {
+            return false;
+        }
+        let norm_live = name
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase();
+        let norm_agent = agent_name
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(agent_name)
+            .to_ascii_lowercase();
+        if norm_live != norm_agent {
+            return false;
+        }
+    }
+    true
+}
+
 /// Stop a list of agent PIDs requested by the operator from AI Agent Scanner.
 #[tauri::command]
 async fn stop_agent_pids(pids: Vec<u32>) -> Result<usize, String> {
@@ -2953,15 +3106,17 @@ async fn stop_agent_pids(pids: Vec<u32>) -> Result<usize, String> {
                 .into_iter()
                 .map(|p| (p.pid, p.name))
                 .collect();
+        let detected_agents: std::collections::HashMap<u32, String> =
+            cure_core::agent::detection::enumerate_agent_processes()
+                .into_iter()
+                .map(|p| (p.pid, p.name))
+                .collect();
         let mut stopped = 0;
         for pid in pids {
-            if pid <= 4 || pid == current_pid {
+            let live_name = live_procs.get(&pid).map(String::as_str);
+            let agent_name = detected_agents.get(&pid).map(String::as_str);
+            if !is_safe_agent_stop_target(pid, current_pid, live_name, agent_name) {
                 continue;
-            }
-            if let Some(name) = live_procs.get(&pid) {
-                if cure_core::risk::is_cure_binary_name(name) {
-                    continue;
-                }
             }
             if kill_process_by_pid(pid).is_ok() {
                 stopped += 1;
@@ -6355,6 +6510,125 @@ mod threat_tests {
             let res = stop_agent_pids(pids).await;
             assert!(res.is_ok(), "Command should succeed");
             assert_eq!(res.unwrap(), 0, "System and self PIDs must be skipped");
+        });
+    }
+
+    #[test]
+    fn test_stop_agent_pids_refuses_arbitrary_and_critical_processes() {
+        let current_pid = 4242;
+        assert!(!is_safe_agent_stop_target(
+            4,
+            current_pid,
+            Some("System"),
+            Some("ollama.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            current_pid,
+            current_pid,
+            Some("ollama.exe"),
+            Some("ollama.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1337,
+            current_pid,
+            Some("chrome.exe"),
+            None
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1338,
+            current_pid,
+            Some("lsass.exe"),
+            Some("lsass.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1339,
+            current_pid,
+            Some("cure-gui.exe"),
+            Some("cure-gui.exe")
+        ));
+        assert!(!is_safe_agent_stop_target(
+            1340,
+            current_pid,
+            Some("notepad.exe"),
+            Some("ollama.exe")
+        ));
+        assert!(is_safe_agent_stop_target(
+            1341,
+            current_pid,
+            Some("ollama.exe"),
+            Some("ollama.exe")
+        ));
+
+        tauri::async_runtime::block_on(async {
+            let non_agent_live_pid = cure_core::process_scan::enumerate_processes()
+                .into_iter()
+                .find(|p| {
+                    p.pid > 4
+                        && !cure_core::agent::detection::enumerate_agent_processes()
+                            .iter()
+                            .any(|a| a.pid == p.pid)
+                })
+                .map(|p| p.pid)
+                .unwrap_or(999_999_991);
+            let res = stop_agent_pids(vec![non_agent_live_pid, 999_999_992]).await;
+            assert_eq!(
+                res.unwrap(),
+                0,
+                "Non-agent and bogus PIDs must never be killed"
+            );
+        });
+    }
+
+    #[test]
+    fn test_delete_threat_refuses_parent_traversal() {
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let sub = dir.path().join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            let victim = dir.path().join("victim.txt");
+            std::fs::write(&victim, b"keep-me").unwrap();
+
+            let traversal = format!("{}\\..\\victim.txt", sub.display());
+            let res = delete_threat_entry("trav-id".to_string(), traversal, None).await;
+            assert!(res.is_err(), "Must reject .. path traversal");
+            assert!(victim.exists(), "Target behind .. must remain untouched");
+        });
+    }
+
+    #[test]
+    fn test_delete_threat_refuses_program_files() {
+        tauri::async_runtime::block_on(async {
+            for target in [
+                r"C:\Program Files\ExampleApp\app.exe",
+                r"C:\Program Files (x86)\LegacyApp\tool.exe",
+                r"C:\Windows\explorer.exe",
+            ] {
+                let res = delete_threat_entry("pf-id".to_string(), target.to_string(), None).await;
+                assert!(res.is_err(), "Must refuse protected root path: {target}");
+            }
+        });
+    }
+
+    #[test]
+    fn test_delete_threat_refuses_directory_and_unsafe_pid() {
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let dir_res = delete_threat_entry(
+                "dir-id".to_string(),
+                dir.path().to_string_lossy().into_owned(),
+                None,
+            )
+            .await;
+            assert!(dir_res.is_err(), "Must refuse non-regular file/directory");
+
+            let self_pid = std::process::id();
+            let pid_res =
+                delete_threat_entry("pid-id".to_string(), String::new(), Some(self_pid)).await;
+            assert!(pid_res.is_err(), "Must refuse killing self PID");
+
+            let sys_pid_res =
+                delete_threat_entry("sys-pid-id".to_string(), String::new(), Some(4)).await;
+            assert!(sys_pid_res.is_err(), "Must refuse killing system PID 4");
         });
     }
 }

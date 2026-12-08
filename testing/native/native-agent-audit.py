@@ -229,12 +229,21 @@ def run_audit():
             # Verify reduced motion behavior via native emulate_media
             page.emulate_media(reduced_motion="reduce")
             time.sleep(0.8)
-            reduced = page.evaluate("""() => ({
-                mediaSeen: matchMedia('(prefers-reduced-motion: reduce)').matches,
-                running: document.getAnimations()
+            reduced = page.evaluate("""() => {
+                const catStages = [...document.querySelectorAll('#vr-cat-companion, .cyber-cat')];
+                const catRunning = document.getAnimations()
+                    .filter((a) => a.playState === 'running')
+                    .filter((a) => a.effect && a.effect.target &&
+                                    catStages.some((s) => s === a.effect.target || s.contains(a.effect.target)))
+                    .length;
+                const legacyRunning = document.getAnimations()
                     .filter((a) => a.animationName && a.animationName.indexOf('lm-') === 0)
-                    .length,
-            })""")
+                    .length;
+                return {
+                    mediaSeen: matchMedia('(prefers-reduced-motion: reduce)').matches,
+                    running: catRunning + legacyRunning,
+                };
+            }""")
             if reduced["mediaSeen"] and reduced["running"] == 0:
                 runner.log_pass(f"Reduced motion verified: mediaSeen={reduced['mediaSeen']}, running_animations={reduced['running']}")
             else:
@@ -245,7 +254,7 @@ def run_audit():
             # Navigate to AI Agent Radar
             runner.section("PHASE 3: REAL AI AGENT RADAR VERIFICATION")
             page.evaluate("""() => { const n = document.getElementById('nav-agents'); if (n) n.click(); }""")
-            page.wait_for_selector("#ar-radar")
+            page.wait_for_selector("#ar-oculus-core")
             time.sleep(0.8)
             shot_radar_dark = runner.shot(page, "native-agent-radar-dark")
 
@@ -291,8 +300,8 @@ def run_audit():
             time.sleep(1.2)
             print(f"Spawned dummy agent process PID {runner.dummy_proc.pid}: {dummy_exe.name}")
 
-            # Re-scan agents
-            page.locator("#ar-refresh").click()
+            # Re-scan agents (3-tab UI uses #ar-scan-now)
+            page.locator("#ar-scan-now").click()
             time.sleep(1.2)
             radar_res_with_agent = page.evaluate("() => window.__TAURI__.core.invoke('agent_radar')")
             detected_procs = radar_res_with_agent.get("processes", [])
@@ -333,7 +342,7 @@ def run_audit():
             runner.dummy_proc.wait(timeout=5)
             runner.dummy_proc = None
             time.sleep(0.8)
-            page.locator("#ar-refresh").click()
+            page.locator("#ar-scan-now").click()
             time.sleep(1.0)
             radar_after = page.evaluate("() => window.__TAURI__.core.invoke('agent_radar')")
             procs_after = [p for p in radar_after.get("processes", []) if p["name"] == "opencode.exe"]
@@ -342,6 +351,11 @@ def run_audit():
             else:
                 runner.log_fail("Terminated agent still reported after scan")
 
+            # NOTE (Task 2 pending): Phases 4-6 below exercise the Flight Recorder
+            # (#ar-workspace, window.CureAgentRadar), Windows Change Radar
+            # (#nav-results / #lens-btn-winchanges), and Case File Export controls
+            # (#ar-history-open, #ar-case-*), which are not yet wired into the
+            # 3-tab UI and await Task 2 merge before end-to-end execution.
             # Test Flight Recorder with real controlled activity
             runner.section("PHASE 4: AGENT FLIGHT RECORDER REAL FILESYSTEM ACTIVITY")
             runner.workspace_dir = Path(tempfile.mkdtemp(prefix="cure-flight-workspace-"))

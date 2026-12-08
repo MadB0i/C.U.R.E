@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -307,11 +307,11 @@ pub fn build_signature_cache_key(
 /// `(canonical_path, file_size, modified_unix_ns, mode)`.
 #[derive(Debug)]
 pub struct BoundedSignatureCache {
-    entries: HashMap<SignatureCacheKey, (u64, SignatureDetail)>,
+    entries: HashMap<SignatureCacheKey, (AtomicU64, SignatureDetail)>,
     max_entries: usize,
-    next_stamp: u64,
-    hits: u64,
-    misses: u64,
+    next_stamp: AtomicU64,
+    hits: AtomicU64,
+    misses: AtomicU64,
     dirty: bool,
 }
 
@@ -320,9 +320,9 @@ impl BoundedSignatureCache {
         Self {
             entries: HashMap::new(),
             max_entries: max_entries.max(1),
-            next_stamp: 1,
-            hits: 0,
-            misses: 0,
+            next_stamp: AtomicU64::new(1),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
             dirty: false,
         }
     }
@@ -331,15 +331,13 @@ impl BoundedSignatureCache {
         SignatureCacheStats {
             entries: self.entries.len(),
             max_entries: self.max_entries,
-            hits: self.hits,
-            misses: self.misses,
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
         }
     }
 
-    fn bump_stamp(&mut self) -> u64 {
-        let s = self.next_stamp;
-        self.next_stamp = self.next_stamp.saturating_add(1);
-        s
+    fn bump_stamp(&self) -> u64 {
+        self.next_stamp.fetch_add(1, Ordering::Relaxed)
     }
 
     fn evict_if_needed(&mut self) {
@@ -354,7 +352,7 @@ impl BoundedSignatureCache {
         let mut by_age: Vec<(u64, SignatureCacheKey)> = self
             .entries
             .iter()
-            .map(|(k, (stamp, _))| (*stamp, k.clone()))
+            .map(|(k, (stamp, _))| (stamp.load(Ordering::Relaxed), k.clone()))
             .collect();
         by_age.sort_by_key(|(stamp, _)| *stamp);
         for (_, old_key) in by_age.into_iter().take(to_remove) {
@@ -362,19 +360,22 @@ impl BoundedSignatureCache {
         }
     }
 
-    pub fn lookup(&mut self, key: &SignatureCacheKey) -> Option<SignatureDetail> {
-        if let Some((_, detail)) = self.entries.get(key) {
-            let detail_cloned = detail.clone();
+    /// Lock-free LRU read-path lookup so concurrent scan threads share `.read()`
+    /// without serializing on a cache write lock.
+    pub fn lookup_concurrent(&self, key: &SignatureCacheKey) -> Option<SignatureDetail> {
+        if let Some((entry_stamp, detail)) = self.entries.get(key) {
             let stamp = self.bump_stamp();
-            if let Some((entry_stamp, _)) = self.entries.get_mut(key) {
-                *entry_stamp = stamp;
-            }
-            self.hits = self.hits.saturating_add(1);
-            Some(detail_cloned)
+            entry_stamp.store(stamp, Ordering::Relaxed);
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            Some(detail.clone())
         } else {
-            self.misses = self.misses.saturating_add(1);
+            self.misses.fetch_add(1, Ordering::Relaxed);
             None
         }
+    }
+
+    pub fn lookup(&mut self, key: &SignatureCacheKey) -> Option<SignatureDetail> {
+        self.lookup_concurrent(key)
     }
 
     pub fn insert(&mut self, key: SignatureCacheKey, detail: SignatureDetail) {
@@ -382,7 +383,7 @@ impl BoundedSignatureCache {
             self.evict_if_needed();
         }
         let stamp = self.bump_stamp();
-        self.entries.insert(key, (stamp, detail));
+        self.entries.insert(key, (AtomicU64::new(stamp), detail));
         self.dirty = true;
     }
 
@@ -433,7 +434,8 @@ impl BoundedSignatureCache {
             if !self.entries.contains_key(&key) {
                 self.evict_if_needed();
                 let stamp = self.bump_stamp();
-                self.entries.insert(key, (stamp, row.detail));
+                self.entries
+                    .insert(key, (AtomicU64::new(stamp), row.detail));
                 loaded += 1;
             }
         }
@@ -451,7 +453,7 @@ impl BoundedSignatureCache {
             .entries
             .iter()
             .filter(|(_, (_, d))| !matches!(d.status, SignatureStatus::Unknown))
-            .map(|(k, (stamp, d))| (*stamp, k, d))
+            .map(|(k, (stamp, d))| (stamp.load(Ordering::Relaxed), k, d))
             .collect();
         recent.sort_by_key(|b| std::cmp::Reverse(b.0));
         let payload: Vec<PersistedSignatureEntry> = recent
@@ -520,8 +522,8 @@ pub fn signature_detail_with_mode(exe_path: &Path, mode: RevocationMode) -> Sign
             .map(|m| build_signature_cache_key(exe_path, m, mode));
 
         if let Some(ref key) = cache_key {
-            if let Ok(mut guard) = SIGNATURE_CACHE.write() {
-                if let Some(detail) = guard.lookup(key) {
+            if let Ok(guard) = SIGNATURE_CACHE.read() {
+                if let Some(detail) = guard.lookup_concurrent(key) {
                     return detail;
                 }
             }
@@ -1471,5 +1473,83 @@ mod tests {
             |_, _| unreachable!("newest persisted entry must remain hot after reload"),
         );
         assert!(newest_still_hit);
+    }
+
+    #[test]
+    fn concurrent_read_lock_lookup_updates_lru_and_scales_across_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = dir.path().join("older.exe");
+        let newer = dir.path().join("newer.exe");
+        let evictor = dir.path().join("evictor.exe");
+        std::fs::write(&older, b"older").unwrap();
+        std::fs::write(&newer, b"newer").unwrap();
+        std::fs::write(&evictor, b"evictor").unwrap();
+
+        let k_older = build_signature_cache_key(
+            &older,
+            &std::fs::metadata(&older).unwrap(),
+            RevocationMode::CacheOnly,
+        );
+        let k_newer = build_signature_cache_key(
+            &newer,
+            &std::fs::metadata(&newer).unwrap(),
+            RevocationMode::CacheOnly,
+        );
+        let k_evictor = build_signature_cache_key(
+            &evictor,
+            &std::fs::metadata(&evictor).unwrap(),
+            RevocationMode::CacheOnly,
+        );
+
+        let lock = RwLock::new(BoundedSignatureCache::new(2));
+        {
+            let mut guard = lock.write().unwrap();
+            guard.insert(
+                k_older.clone(),
+                SignatureDetail {
+                    status: SignatureStatus::Unsigned,
+                    publisher: None,
+                },
+            );
+            guard.insert(
+                k_newer.clone(),
+                SignatureDetail {
+                    status: SignatureStatus::ValidSigned,
+                    publisher: Some("Hot Pub".to_string()),
+                },
+            );
+        }
+
+        // Refresh `k_older` concurrently via `.read()` + `lookup_concurrent` so it becomes hotter than `k_newer`.
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let guard = lock.read().unwrap();
+                    for _ in 0..25 {
+                        let hit = guard.lookup_concurrent(&k_older);
+                        assert_eq!(hit.unwrap().status, SignatureStatus::Unsigned);
+                    }
+                });
+            }
+        });
+
+        // Inserting a third entry must evict `k_newer` (unread) and retain `k_older` (hot via read lock).
+        {
+            let mut guard = lock.write().unwrap();
+            guard.insert(
+                k_evictor.clone(),
+                SignatureDetail {
+                    status: SignatureStatus::Unsigned,
+                    publisher: None,
+                },
+            );
+        }
+
+        let guard = lock.read().unwrap();
+        assert!(guard.lookup_concurrent(&k_older).is_some());
+        assert!(guard.lookup_concurrent(&k_evictor).is_some());
+        assert!(guard.lookup_concurrent(&k_newer).is_none());
+        assert_eq!(guard.stats().hits, 102);
+        assert_eq!(guard.stats().misses, 1);
     }
 }
