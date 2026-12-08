@@ -2382,8 +2382,8 @@
       if (ev.key === "Escape") {
         /* The modal helper handles Escape for the two dialogs it owns, so
            the page behind them never reacts while one is open. */
-        if (!el.receiptOverlay.classList.contains("hidden")) return;
-        if (!el.previewOverlay.classList.contains("hidden")) return;
+        if (el.receiptOverlay && !el.receiptOverlay.classList.contains("hidden")) return;
+        if (el.previewOverlay && !el.previewOverlay.classList.contains("hidden")) return;
         closeInspector();
       }
     });

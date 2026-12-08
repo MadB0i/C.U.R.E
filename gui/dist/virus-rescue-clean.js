@@ -1329,6 +1329,20 @@
     if (els.kpiThreatsCard) {
       els.kpiThreatsCard.classList.toggle("has-threats", count > 0);
     }
+    if (els.threatsBadge) {
+      els.threatsBadge.textContent = `${count} Threat${count === 1 ? "" : "s"}`;
+    }
+    if (!isScanning && lastSummary) {
+      const total = lastSummary.total || 0;
+      const filesScanned = lastSummary.files_scanned || 0;
+      updateTelemetryStream(
+        lastSummary.cancelled ? "[SCAN CANCELLED]" : "[AUDIT COMPLETE]",
+        `${formatCount(total)} items · ${formatCount(filesScanned)} files · ${count} active threat(s)`
+      );
+      if (els.phaseTicker && count > 0) {
+        els.phaseTicker.textContent = `${count} active threat(s) remaining for review.`;
+      }
+    }
   }
 
   function showCleanState() {
@@ -1386,7 +1400,7 @@
       const pillLabel = isCrit ? "CRITICAL" : "SUSPICIOUS";
 
       let proofBoxHtml = "";
-      if (t.cradle || t.decoded || t.entropy || t.attackId) {
+      if (t.cradle || t.decoded || t.entropy) {
         proofBoxHtml = `
           <div class="vr-proof-box">
             <div class="vr-proof-header">
@@ -1428,6 +1442,7 @@
             <span class="vr-threat-name">${escapeHtml(t.name)}</span>
             ${t.source ? `<span class="vr-threat-source">${escapeHtml(t.source)}</span>` : ""}
             ${t.isAds ? `<span class="vr-badge-ads" title="Isolates hidden stream only; host file stays intact">NTFS ADS STREAM · Host preserved</span>` : ""}
+            ${!t.cradle && !t.decoded && !t.entropy && t.attackId ? `<span class="vr-proof-attack">ATT&amp;CK: ${escapeHtml(t.attackId)}</span>` : ""}
             ${t.pid ? `<span class="vr-threat-pid">PID ${t.pid}</span>` : ""}
           </div>
           <div class="vr-detection-badges">

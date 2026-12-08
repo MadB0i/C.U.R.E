@@ -2537,6 +2537,27 @@
                 selectable: true,
               },
             ]);
+          case "list_uninstalled_leftovers": {
+            return Promise.resolve(
+              window.__CURE_MOCK_STORAGE_EMPTY
+                ? []
+                : [
+                    {
+                      path: "C:\\Users\\bob\\AppData\\Local\\RetiredVendor",
+                      app_name: "RetiredVendor",
+                      size_allocated: 148 * 1024 * 1024,
+                      file_count: 912,
+                      days_since_change: 430,
+                      tier: "unknown",
+                      tier_label: "Unknown",
+                      reasons: [
+                        "newest file inside was modified 430 days ago",
+                        "no installed program lists this location",
+                      ],
+                    },
+                  ],
+            );
+          }
           case "storage_rescue_status": {
             const GB = 1024 * 1024 * 1024;
             const src = (args && args.source_drive) || "C:";
@@ -2715,14 +2736,16 @@
                 new Error(String(window.__CURE_MOCK_FAIL_RESCUE)),
               );
             }
-            const candId = (args && args.candidate_id) || "downloads";
-            const srcPath = (args && args.source_path) || "C:\\Users\\Operator\\Downloads";
-            const tgtPath = (args && args.target_path) || "D:\\CURE_Relocated\\Downloads";
-            const srcDrive = (args && args.source_drive) || "C:";
-            const tgtDrive = (args && args.target_drive) || "D:";
+            const candId = (args && (args.candidateId || args.candidate_id)) || "downloads";
+            const srcPath = (args && (args.sourcePath || args.source_path)) || "C:\\Users\\Operator\\Downloads";
+            const tgtPath = (args && (args.targetPath || args.target_path)) || "D:\\CURE_Relocated\\Downloads";
+            const srcDrive = (args && (args.sourceDrive || args.source_drive)) || "C:";
+            const tgtDrive = (args && (args.targetDrive || args.target_drive)) || "D:";
+            const hintBytes = Number((args && (args.sizeBytes || args.size_bytes)) || 0);
 
             const totalFiles = 842;
-            const totalBytes = 42.4 * 1024 * 1024 * 1024;
+            const totalBytes = hintBytes > 0 ? hintBytes : 42.4 * 1024 * 1024 * 1024;
+            window.__CURE_MOCK_LAST_RELOCATED_BYTES = totalBytes;
             const emitP = (files, pct, phase, curr) => {
               if (window.__CURE_MOCK_EMIT) {
                 window.__CURE_MOCK_EMIT("rescue-migration-progress", {
@@ -2847,13 +2870,14 @@
             if (token !== `CONFIRM_CLEANUP_${candId}_${expectedNonce}`) {
               return Promise.reject(new Error(`Invalid confirmation token. Expected 'CONFIRM_CLEANUP_${candId}_${expectedNonce}'`));
             }
+            const freedBytes = Number(window.__CURE_MOCK_LAST_RELOCATED_BYTES || 24.6 * 1024 * 1024 * 1024);
             return Promise.resolve({
               candidate_id: candId,
               source_path: srcPath,
               c_free_before_bytes: 18.2 * 1024 * 1024 * 1024,
-              c_free_after_bytes: 42.8 * 1024 * 1024 * 1024,
-              actual_bytes_freed: 24.6 * 1024 * 1024 * 1024,
-              cleanup_status: "Source cleaned up successfully. C: drive freed 24.6 GB.",
+              c_free_after_bytes: 18.2 * 1024 * 1024 * 1024 + freedBytes,
+              actual_bytes_freed: freedBytes,
+              cleanup_status: "Source cleaned up successfully.",
             });
           }
           case "operator_status": {

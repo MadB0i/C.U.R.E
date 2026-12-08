@@ -743,22 +743,35 @@
       const actions = document.createElement("div");
       actions.className = "sm-consumer-actions";
 
-      const moveBtn = document.createElement("button");
-      moveBtn.className = "sm-btn-move";
-      moveBtn.type = "button";
-      moveBtn.innerHTML = `
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="13 17 18 12 13 7"></polyline>
-          <polyline points="6 17 11 12 6 7"></polyline>
-        </svg>
-        <span>Move to Drive…</span>
-      `;
-      moveBtn.title = "Move this item to D: or another drive with directory junction";
-      moveBtn.addEventListener("click", function () {
-        if (window.CureMoveBot && window.CureMoveBot.start) {
-          window.CureMoveBot.start([item.path || item.id]);
-        }
-      });
+      const pLower = String(item.path || "").toLowerCase();
+      const canRelocate =
+        !!item.isFolder &&
+        !pLower.includes("$recycle.bin") &&
+        !pLower.startsWith("c:\\windows") &&
+        !pLower.startsWith("c:\\program files");
+
+      if (canRelocate) {
+        const moveBtn = document.createElement("button");
+        moveBtn.className = "sm-btn-move";
+        moveBtn.type = "button";
+        moveBtn.innerHTML = `
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="13 17 18 12 13 7"></polyline>
+            <polyline points="6 17 11 12 6 7"></polyline>
+          </svg>
+          <span>Move to Drive…</span>
+        `;
+        moveBtn.title = "Move this item to D: or another drive with directory junction";
+        moveBtn.addEventListener("click", function () {
+          if (window.CureMoveBot && window.CureMoveBot.start) {
+            const key = item.path || item.id;
+            const bytesMap = {};
+            bytesMap[key] = item.bytes || 0;
+            window.CureMoveBot.start([key], { bytesMap: bytesMap });
+          }
+        });
+        actions.appendChild(moveBtn);
+      }
 
       const delBtn = document.createElement("button");
       delBtn.className = "sm-btn-delete";
@@ -775,7 +788,7 @@
         handleDeleteItem(item, row);
       });
 
-      actions.append(moveBtn, delBtn);
+      actions.append(delBtn);
 
       row.append(left, center, actions);
       els.consumersList.appendChild(row);

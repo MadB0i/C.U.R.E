@@ -303,9 +303,9 @@
 }
 
 @keyframes catThreatAuraPulse {
-  0% { transform: scale(0.82); opacity: 0.85; stroke: #f43f5e; }
-  70% { transform: scale(1.18); opacity: 0.25; stroke: #f59e0b; }
-  100% { transform: scale(1.26); opacity: 0; stroke: #f59e0b; }
+  0% { transform: scale(0.82); opacity: 0.85; }
+  70% { transform: scale(1.18); opacity: 0.25; }
+  100% { transform: scale(1.26); opacity: 0; }
 }
 
 @keyframes catTailSway {
