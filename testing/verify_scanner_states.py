@@ -125,7 +125,19 @@ def verify_neural_cortex_and_scanner_states(page) -> None:
     assert "is-scanning" in scan_info["classes"], scan_info
     assert scan_info["status"] == "SYNAPTIC PROBE: ACTIVE", scan_info
     assert "cat-scanning" in scan_info["cat"], scan_info
-    page.wait_for_selector("#vr-stage-4.is-verified", timeout=10000)
+    # Honest progress: starting the UI alone must NOT verify any stage.
+    # Stages advance only on real backend pipeline events, and the bar
+    # stays indeterminate (no fake %) until a real summary arrives.
+    # (Previously this waited for a 1.85s fake-timer choreography that
+    # marked every stage verified regardless of the actual scan.)
+    honest_info = page.evaluate("""() => ({
+        stage4: [...document.getElementById('vr-stage-4').classList],
+        barCls: [...document.getElementById('vr-progress-bar').classList],
+        barW: document.getElementById('vr-progress-bar').style.width,
+    })""")
+    assert "is-verified" not in honest_info["stage4"], honest_info
+    assert "is-indeterminate" in honest_info["barCls"], honest_info
+    assert honest_info["barW"] in ("", "0%"), honest_info
 
     # State A: Incomplete coverage with 0 findings -> MUST NOT claim clean
     state_a = page.evaluate("""() => {

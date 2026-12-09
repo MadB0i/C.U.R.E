@@ -1,0 +1,408 @@
+/* ==========================================================================
+   PREMIUM CLEAN PASS (mvp2/premium-clean-ui)
+   One calm surface system over the existing sheets (loaded last):
+
+   - Less text on screen: eyebrow jargon, hero descriptions, idle-card
+     paragraphs and the live telemetry strip are hidden. DOM is kept, so
+     every id/class the controllers and tests rely on still exists.
+   - Decoration shrinks, evidence stays: the big SVG diagrams (neural
+     matrix, oculus, conduit eye) collapse into slim status columns that
+     keep the cat, the status badge, the live path and the conduit text.
+   - One accent, flat surfaces, no glow. Red stays destructive-only,
+     emerald stays verified/complete-only.
+   - Motion stays transform/opacity-only and reduced-motion aware.
+   ========================================================================== */
+
+:root {
+  --pc-accent: #38bdf8;
+  --pc-accent-deep: #0369a1;
+  --pc-accent-deep-hover: #0284c7;
+  --pc-line: rgba(226, 232, 240, 0.09);
+  --pc-line-strong: rgba(226, 232, 240, 0.16);
+  --pc-surface: #10151d;
+  --pc-surface-2: rgba(226, 232, 240, 0.04);
+  --pc-muted: #9aa7b8;
+  --pc-radius: 14px;
+}
+
+:root[data-theme="light"] {
+  --pc-line: rgba(15, 23, 42, 0.1);
+  --pc-line-strong: rgba(15, 23, 42, 0.2);
+  --pc-surface: #ffffff;
+  --pc-surface-2: rgba(15, 23, 42, 0.04);
+  --pc-muted: #5b6b7f;
+}
+
+/* ---------- less text, less chrome ---------- */
+
+.eyebrow,
+.vr-hero-desc,
+.sm-hero-desc,
+.ar-hero-desc,
+.vr-telemetry-strip,
+.vr-idle-card p,
+.ar-idle-card p,
+.sm-idle-card p,
+.topbar-clock,
+.cortex-sub-status,
+.oculus-sub-status,
+.sm-conduit-sub {
+  display: none !important;
+}
+
+/* ---------- slim status columns instead of hero diagrams ---------- */
+
+.vr-console-upper,
+.ar-console-upper {
+  grid-template-columns: minmax(0, 1fr) 180px;
+  gap: 20px;
+  align-items: stretch;
+}
+
+.cortex-header,
+.oculus-header,
+.sm-oculus-header,
+.neural-orb-matrix,
+.oculus-matrix,
+.sm-oculus-matrix,
+.sm-oculus-telemetry,
+.sm-scanner-head {
+  display: none !important;
+}
+
+.vr-neural-stage,
+.ar-sensor-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-width: 0;
+  border-left: 1px solid var(--pc-line);
+  padding-left: 20px;
+}
+
+.vr-cat-sentinel-slot svg {
+  width: 84px;
+  height: auto;
+  max-width: 100%;
+}
+
+.cortex-footer,
+.oculus-footer,
+.sm-oculus-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.neural-status-badge,
+.ar-sensor-badge,
+.sm-conduit-badge {
+  max-width: 100%;
+  text-align: center;
+  box-shadow: none;
+}
+
+.neural-status-text,
+.ar-sensor-label,
+.sm-conduit-text {
+  overflow-wrap: anywhere;
+}
+
+.sm-sensor-stage {
+  flex: 0 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.sm-oculus-core {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sm-active-file-scanner {
+  min-width: 0;
+}
+
+.sm-scanner-filepath {
+  overflow-wrap: anywhere;
+}
+
+/* ---------- flat premium surfaces ---------- */
+
+.vr-hero-card,
+.ar-hero-card,
+.sm-hero-card {
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-line);
+  border-radius: var(--pc-radius);
+  box-shadow: none;
+}
+
+.vr-kpi-card,
+.ar-kpi-card,
+.sm-kpi-card,
+.vr-idle-card,
+.ar-idle-card,
+.sm-idle-card,
+.vr-clean-card,
+.ar-clean-card {
+  background: var(--pc-surface-2);
+  border: 1px solid var(--pc-line);
+  box-shadow: none;
+}
+
+.headline {
+  font-size: 27px;
+  letter-spacing: -0.015em;
+  font-weight: 650;
+}
+
+/* ---------- one accent, readable primaries ---------- */
+
+.vr-progress-bar,
+.sm-progress-bar,
+.ar-progress-bar {
+  background: var(--pc-accent);
+  box-shadow: none;
+}
+
+.vr-primary-scan-btn,
+.sm-primary-scan-btn,
+.ar-primary-scan-btn {
+  background: var(--pc-accent-deep);
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.vr-primary-scan-btn:hover,
+.sm-primary-scan-btn:hover,
+.ar-primary-scan-btn:hover {
+  background: var(--pc-accent-deep-hover);
+}
+
+.vr-secondary-action-btn,
+.vr-pick-folder-btn {
+  background: transparent;
+  border: 1px solid var(--pc-line);
+  box-shadow: none;
+}
+
+.vr-secondary-action-btn:hover,
+.vr-pick-folder-btn:hover {
+  background: var(--pc-surface-2);
+  border-color: var(--pc-line-strong);
+}
+
+.vr-stage-pill {
+  box-shadow: none;
+}
+
+.vr-phase-ticker,
+.sm-phase-ticker,
+.ar-phase-ticker {
+  color: var(--pc-muted);
+  font-size: 13px;
+}
+
+/* ---------- move assistant: compact, text-first ---------- */
+
+.mb-oculus-stage svg,
+.mb-oculus-matrix,
+#mb-transfer-visual {
+  display: none !important;
+}
+
+.mb-oculus-stage {
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 6px 0 !important;
+  justify-content: flex-start !important;
+  align-items: flex-start !important;
+}
+
+#mb-confirm-go,
+#mb-done-finish {
+  background: var(--pc-accent-deep);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+#mb-confirm-go:hover,
+#mb-done-finish:hover {
+  background: var(--pc-accent-deep-hover);
+}
+
+.mb-panel {
+  border-radius: 16px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------- focus visibility (never suppressed) ---------- */
+
+.vr-primary-scan-btn:focus-visible,
+.sm-primary-scan-btn:focus-visible,
+.ar-primary-scan-btn:focus-visible,
+.vr-secondary-action-btn:focus-visible,
+.vr-pick-folder-btn:focus-visible,
+.vr-mode-pill:focus-visible,
+.sm-btn-delete:focus-visible,
+.sm-btn-cancel-delete:focus-visible,
+.sm-btn-remove-leftover:focus-visible,
+.sm-btn-move:focus-visible {
+  outline: 2px solid var(--pc-accent);
+  outline-offset: 2px;
+}
+
+/* ---------- responsive: status column stacks below content ---------- */
+
+@media (max-width: 1100px) {
+  .vr-console-upper,
+  .ar-console-upper {
+    grid-template-columns: 1fr;
+  }
+
+  .vr-neural-stage,
+  .ar-sensor-stage {
+    border-left: none;
+    border-top: 1px solid var(--pc-line);
+    padding-left: 0;
+    padding-top: 16px;
+    flex-direction: row;
+  }
+
+  .sm-sensor-stage {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vr-progress-bar.is-indeterminate,
+  .sm-progress-bar.is-indeterminate,
+  .ar-progress-bar.is-indeterminate {
+    animation: none;
+    width: 100%;
+    opacity: 0.55;
+  }
+}
+
+/* ---------- round 2: compact status columns, honest heights ---------- */
+
+.vr-console-upper,
+.ar-console-upper {
+  align-items: start;
+}
+
+.sm-console-upper {
+  align-items: flex-start;
+}
+
+.vr-neural-stage,
+.ar-sensor-stage,
+.sm-sensor-stage {
+  align-self: start;
+}
+
+.vr-neural-core,
+.ar-oculus-core {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.vr-idle-shield,
+.ar-idle-icon,
+.sm-idle-icon {
+  display: none !important;
+}
+
+.vr-idle-card,
+.ar-idle-card,
+.sm-idle-card {
+  padding: 26px 20px;
+  min-height: 0;
+}
+
+.vr-idle-card h2,
+.ar-idle-card h2 {
+  font-size: 20px;
+  margin: 0;
+}
+
+.vr-kpi-card,
+.ar-kpi-card,
+.sm-kpi-card {
+  padding: 14px 16px;
+  min-height: 0;
+}
+
+.vr-progress-track {
+  background: var(--pc-surface-2);
+  border: 1px solid var(--pc-line);
+}
+
+.nav-active-pill {
+  background: var(--pc-accent-deep);
+}
+
+.vr-actions-row .vr-secondary-action-btn {
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+@media (max-width: 1100px) {
+  .vr-neural-stage,
+  .ar-sensor-stage {
+    flex-direction: row;
+    justify-content: flex-start;
+  }
+
+  .sm-sensor-stage {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+}
+
+/* ---------- round 3: kill leftover stretch/min-height from old sheets ---------- */
+
+.vr-neural-stage,
+.ar-sensor-stage {
+  align-self: flex-start !important;
+  height: auto !important;
+}
+
+.cortex-footer,
+.oculus-footer {
+  margin-top: 14px !important;
+}
+
+.vr-hero-content,
+.ar-hero-content,
+.sm-hero-content {
+  min-height: 0 !important;
+}
+
+.nav-item[aria-current="true"] {
+  color: #ffffff;
+}
+
+.vr-scope-bar {
+  background: transparent;
+  border: none;
+  padding: 4px 0;
+  box-shadow: none;
+}
+
+.vr-neural-stage,
+.ar-sensor-stage,
+.sm-sensor-stage {
+  min-height: 0 !important;
+}
