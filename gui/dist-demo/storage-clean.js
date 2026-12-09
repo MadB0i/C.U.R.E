@@ -238,7 +238,13 @@
 
     if (els.scanBtn) els.scanBtn.disabled = true;
     if (els.cancelBtn) els.cancelBtn.classList.remove("hidden");
-    if (els.progressBar) els.progressBar.style.width = "15%";
+    if (els.progressBar) {
+      // Honest progress: a deep drive scan has no known total up front,
+      // so the bar is indeterminate until the engine reports completion.
+      // Files/bytes counters below still update from real events.
+      els.progressBar.style.width = "";
+      els.progressBar.classList.add("is-indeterminate");
+    }
     if (els.phaseTicker) els.phaseTicker.textContent = "Scanning " + state.selectedDrive + " — inspecting large directories & caches…";
 
     const sensorStage = document.getElementById("sm-sensor-stage");
@@ -311,37 +317,18 @@
           if (p.phase && els.phaseTicker) {
             els.phaseTicker.textContent = p.phase + (p.root_label ? " (" + p.root_label + ")" : "");
           }
-          if (els.progressBar) {
-            const cur = parseFloat(els.progressBar.style.width) || 15;
-            if (cur < 92) {
-              els.progressBar.style.width = Math.min(92, cur + 3) + "%";
-            }
-          }
+          // Deliberately no width change here: incrementing towards 92%
+          // on every event made long deep scans look frozen at 92%.
         });
       } catch (err) {
         console.warn("Storage progress event listen error:", err);
       }
     }
 
-    // Fallback ticker stages if no event stream
-    let tickerStep = 0;
-    const tickerInterval = setInterval(function () {
-      if (!state.isScanning) {
-        clearInterval(tickerInterval);
-        return;
-      }
-      tickerStep++;
-      if (tickerStep === 1) {
-        if (els.progressBar) els.progressBar.style.width = "40%";
-        if (els.phaseTicker) els.phaseTicker.textContent = "Measuring developer toolchains (.codex, .gradle, .android, .rustup)…";
-      } else if (tickerStep === 2) {
-        if (els.progressBar) els.progressBar.style.width = "70%";
-        if (els.phaseTicker) els.phaseTicker.textContent = "Scanning Downloads, AppData caches and large standalone files…";
-      } else if (tickerStep === 3) {
-        if (els.progressBar) els.progressBar.style.width = "90%";
-        if (els.phaseTicker) els.phaseTicker.textContent = "Checking registry against installed programs for orphaned leftovers…";
-      }
-    }, 800);
+    // No fallback fake-progress ticker: timers that force 40/70/90%
+    // regardless of the engine made deep scans look stuck. The bar
+    // stays indeterminate and the phase ticker only repeats what the
+    // last real progress event reported.
 
     let scan = null;
     try {
@@ -357,7 +344,10 @@
         findAbandoned: isDeep,
       });
       state.lastScan = scan;
-      if (els.progressBar) els.progressBar.style.width = "100%";
+      if (els.progressBar) {
+        els.progressBar.classList.remove("is-indeterminate");
+        els.progressBar.style.width = "100%";
+      }
       if (els.phaseTicker) {
         els.phaseTicker.textContent = scan && scan.coverage && scan.coverage.cancelled
           ? "Drive scan cancelled — showing partial measured totals."
@@ -390,13 +380,24 @@
       console.error("Storage scan error:", err);
       if (els.phaseTicker) els.phaseTicker.textContent = "Scan stopped: " + err;
       if (scannerFilepath) scannerFilepath.textContent = "SCAN ABORTED · " + err;
+      // A failed/cancelled scan must not leave the scanning animation
+      // or the indeterminate bar running forever.
+      if (els.progressBar) {
+        els.progressBar.classList.remove("is-indeterminate");
+        els.progressBar.style.width = "0%";
+      }
+      const stageEl = document.getElementById("sm-sensor-stage");
+      if (stageEl) stageEl.classList.remove("is-scanning", "is-transferring");
+      const conduitEl = document.getElementById("sm-conduit-status");
+      if (conduitEl) conduitEl.textContent = "SCAN STOPPED · " + (state.selectedDrive || "C:\\") + " · INCOMPLETE";
+      if (els.cancelBtn) els.cancelBtn.disabled = false;
     } finally {
       state.isScanning = false;
       if (unlistenProgress) {
         unlistenProgress();
       }
       clearInterval(timerInterval);
-      clearInterval(tickerInterval);
+      if (sensorStage) sensorStage.classList.remove("is-scanning");
       if (els.scanBtn) els.scanBtn.disabled = false;
       if (els.cancelBtn) {
         els.cancelBtn.classList.add("hidden");
@@ -812,7 +813,38 @@
     }
   }
 
-  async function handleDeleteItem(item, rowEl) {
+  // Delete uses an inline two-step confirm on the row itself (no native
+  // window.confirm dialog) and its own status: while a delete runs the
+  // sensor stage shows the cleaning state, never the move/transfer
+  // animation left over from a previous relocation.
+  function handleDeleteItem(item, rowEl) {
+    const actionsEl = rowEl.querySelector(".sm-consumer-actions");
+    if (!actionsEl || actionsEl.dataset.confirming === "1") return;
+    const originalActions = actionsEl.innerHTML;
+    actionsEl.dataset.confirming = "1";
+
+    function restoreActions() {
+      actionsEl.dataset.confirming = "";
+      actionsEl.innerHTML = originalActions;
+      const moveBtn = actionsEl.querySelector(".sm-btn-move");
+      const delBtn = actionsEl.querySelector(".sm-btn-delete");
+      if (moveBtn) {
+        moveBtn.addEventListener("click", function () {
+          if (window.CureMoveBot && window.CureMoveBot.start) {
+            const key = item.path || item.id;
+            const bytesMap = {};
+            bytesMap[key] = item.bytes || 0;
+            window.CureMoveBot.start([key], { bytesMap: bytesMap });
+          }
+        });
+      }
+      if (delBtn) {
+        delBtn.addEventListener("click", function () {
+          handleDeleteItem(item, rowEl);
+        });
+      }
+    }
+
     const isToolchain = (
       item.name === ".codex" ||
       item.name === ".android" ||
@@ -821,37 +853,55 @@
       item.name === ".gemini" ||
       item.name === ".claude"
     );
+    const confirmText = isToolchain
+      ? "Free cache space for " + item.name + " (" + fmtBytes(item.bytes) + ")? Your workspace stays intact."
+      : "Remove " + item.name + " (" + fmtBytes(item.bytes) + ")? This frees space on this drive.";
 
-    let confirmPrompt =
-      'Safely remove "' + item.name + '" (' + fmtBytes(item.bytes) + ')?\n\nThis will safely reclaim space on your drive.';
-    if (isToolchain) {
-      confirmPrompt =
-        'Safely free space for "' + item.name + '" (' + fmtBytes(item.bytes) + ')?\n\nC.U.R.E will purge cache files to reclaim gigabytes on C: drive while keeping your development workspace intact.';
-    }
-    const confirmed = window.confirm(confirmPrompt);
-    if (!confirmed) return;
+    actionsEl.innerHTML = "";
+    const label = document.createElement("span");
+    label.className = "sm-delete-confirm-label";
+    label.textContent = confirmText;
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "sm-btn-delete sm-btn-confirm-delete";
+    confirmBtn.textContent = isToolchain ? "Free space" : "Remove";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "sm-btn-cancel-delete";
+    cancelBtn.textContent = "Cancel";
+    actionsEl.append(label, confirmBtn, cancelBtn);
+    confirmBtn.focus();
 
-    // Visual feedback during deletion: "and jab delete kar raha hoga usko vi dekina ui pe"
-    const actionsEl = rowEl.querySelector(".sm-consumer-actions");
-    const originalActions = actionsEl ? actionsEl.innerHTML : "";
-    if (actionsEl) {
-      actionsEl.innerHTML = `
-        <span class="sm-cleaning-indicator" style="display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; color:#10b981;">
-          <span class="sm-timer-dot is-active" style="width:7px; height:7px; border-radius:50%; background:#10b981; box-shadow:0 0 8px #10b981;"></span>
-          Freeing space…
-        </span>
-      `;
-    }
+    cancelBtn.addEventListener("click", restoreActions);
+    confirmBtn.addEventListener("click", function () {
+      runDeleteItem(item, rowEl, actionsEl, restoreActions);
+    });
+  }
+
+  async function runDeleteItem(item, rowEl, actionsEl, restoreActions) {
+    actionsEl.innerHTML = `
+      <span class="sm-cleaning-indicator">
+        <span class="sm-timer-dot is-active"></span>
+        Deleting ${item.name}…
+      </span>
+    `;
     const conduitStatus = document.getElementById("sm-conduit-status");
+    const sensorStage = document.getElementById("sm-sensor-stage");
+    if (sensorStage) {
+      sensorStage.classList.remove("is-transferring", "is-verifying", "is-complete", "is-done", "is-scanning");
+      sensorStage.classList.add("is-cleaning");
+    }
     if (conduitStatus) {
-      conduitStatus.textContent = "PURGING SOURCE SECTORS · FREEING " + item.name;
+      conduitStatus.textContent = "DELETING · " + item.name + " · FREEING " + fmtBytes(item.bytes);
     }
 
     try {
       await invoke("storage_remove_leftover", { path: item.path });
-      if (actionsEl) {
-        actionsEl.innerHTML = `<span style="font-size:12px; font-weight:600; color:#10b981;">✓ Space Freed</span>`;
+      if (sensorStage) {
+        sensorStage.classList.remove("is-cleaning");
+        sensorStage.classList.add("is-complete");
       }
+      actionsEl.innerHTML = `<span class="sm-delete-done">✓ Space Freed</span>`;
       rowEl.style.transition = "all 0.4s ease";
       rowEl.style.background = "rgba(16, 185, 129, 0.12)";
       rowEl.style.borderColor = "rgba(16, 185, 129, 0.35)";
@@ -872,23 +922,8 @@
         }, 400);
       }, 500);
     } catch (err) {
-      if (actionsEl) {
-        actionsEl.innerHTML = originalActions;
-        const moveBtn = actionsEl.querySelector(".sm-btn-move");
-        const delBtn = actionsEl.querySelector(".sm-btn-delete");
-        if (moveBtn) {
-          moveBtn.addEventListener("click", function () {
-            if (window.CureMoveBot && window.CureMoveBot.start) {
-              window.CureMoveBot.start([item.path || item.id]);
-            }
-          });
-        }
-        if (delBtn) {
-          delBtn.addEventListener("click", function () {
-            handleDeleteItem(item, rowEl);
-          });
-        }
-      }
+      restoreActions();
+      if (sensorStage) sensorStage.classList.remove("is-cleaning");
       if (conduitStatus) {
         conduitStatus.textContent = "SECTORS AUDITED · " + (state.selectedDrive || "C:\\");
       }
@@ -900,8 +935,10 @@
         els.phaseTicker.textContent = noticeMsg;
         els.phaseTicker.style.color = "#f43f5e";
         setTimeout(() => {
-          els.phaseTicker.style.color = "";
-          els.phaseTicker.textContent = "SECTORS AUDITED · " + (state.selectedDrive || "C:\\");
+          if (els.phaseTicker.textContent === noticeMsg) {
+            els.phaseTicker.style.color = "";
+            els.phaseTicker.textContent = "SECTORS AUDITED · " + (state.selectedDrive || "C:\\");
+          }
         }, 5000);
       } else {
         console.warn(noticeMsg);
@@ -1006,17 +1043,26 @@
     });
   }
 
+  // Two-step inline confirm on the button itself; second click removes.
+  // Errors surface in the phase ticker instead of a native alert.
   async function handleRemoveLeftover(lo, cardEl) {
-    const confirmed = window.confirm(
-      'Remove leftover folder for "' + (lo.app_name || lo.name) + '"?\n\nPath: ' + lo.path + '\n\nFiles will be safely removed from your drive.'
-    );
-    if (!confirmed) return;
-
     const delBtn = cardEl.querySelector(".sm-btn-remove-leftover");
-    if (delBtn) {
-      delBtn.disabled = true;
-      delBtn.innerHTML = `<span>Purging…</span>`;
+    if (!delBtn) return;
+    if (delBtn.dataset.armed !== "1") {
+      delBtn.dataset.armed = "1";
+      delBtn.textContent = "Confirm remove?";
+      delBtn.title = "Path: " + lo.path + " — click again to remove, or wait to cancel";
+      setTimeout(function () {
+        if (delBtn.isConnected && delBtn.dataset.armed === "1") {
+          delBtn.dataset.armed = "";
+          delBtn.textContent = "Remove Leftover";
+        }
+      }, 4000);
+      return;
     }
+    delBtn.dataset.armed = "";
+    delBtn.disabled = true;
+    delBtn.textContent = "Removing…";
 
     try {
       await invoke("storage_remove_leftover", { path: lo.path });
@@ -1032,17 +1078,17 @@
         loadDrives();
       }, 350);
     } catch (err) {
-      if (delBtn) {
-        delBtn.disabled = false;
-        delBtn.innerHTML = `
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="3 6 5 6 21 6"></polyline>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-          </svg>
-          <span>Delete</span>
-        `;
+      delBtn.disabled = false;
+      delBtn.textContent = "Remove Leftover";
+      if (els.phaseTicker) {
+        els.phaseTicker.textContent = "Could not remove leftover: " + err;
+        els.phaseTicker.style.color = "#f43f5e";
+        setTimeout(() => {
+          els.phaseTicker.style.color = "";
+        }, 5000);
+      } else {
+        console.warn("Could not remove leftover: " + err);
       }
-      alert("Could not remove leftover: " + err);
     }
   }
 
@@ -1055,7 +1101,11 @@
       }
       await loadLeftovers(null);
     } catch (err) {
-      alert("Failed to drop test leftover: " + err);
+      if (els.phaseTicker) {
+        els.phaseTicker.textContent = "Failed to drop test leftover: " + err;
+      } else {
+        console.warn("Failed to drop test leftover: " + err);
+      }
     } finally {
       if (els.dropTestLeftover) els.dropTestLeftover.disabled = false;
     }

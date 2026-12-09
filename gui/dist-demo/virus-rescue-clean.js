@@ -992,7 +992,13 @@
       els.cancelScanBtn.classList.remove("hidden");
       els.cancelScanBtn.disabled = false;
     }
-    if (els.progressBar) els.progressBar.style.width = "10%";
+    if (els.progressBar) {
+      // Honest progress: the backend reports no overall percentage for a
+      // deep sweep, so the bar stays indeterminate (animated, no fake %)
+      // until the real summary arrives. Real counts still update live.
+      els.progressBar.style.width = "";
+      els.progressBar.classList.add("is-indeterminate");
+    }
     if (els.phaseTicker) els.phaseTicker.textContent = "Initializing heuristic engines, hidden-dir walker & forensic telemetry...";
     if (els.idleCard) els.idleCard.classList.add("hidden");
     if (els.cleanCard) els.cleanCard.classList.add("hidden");
@@ -1022,52 +1028,17 @@
       if (els.elapsedVal) els.elapsedVal.textContent = secs + "s";
     }, 100);
 
-    stageChoreographyTimers.push(
-      setTimeout(() => {
-        setStageState(1, "verified");
-        setStageState(2, "active");
-        if (els.progressBar) els.progressBar.style.width = "35%";
-        updateTelemetryStream("[PERSISTENCE]", "Auditing Registry Run keys, Startup folders & Tasks");
-      }, 450)
-    );
-
-    stageChoreographyTimers.push(
-      setTimeout(() => {
-        setStageState(2, "verified");
-        setStageState(3, "active");
-        if (els.progressBar) els.progressBar.style.width = "65%";
-        updateTelemetryStream("[FILES & ADS]", "Walking hidden dot-folders, NTFS ADS streams & PE sections...");
-      }, 950)
-    );
-
-    stageChoreographyTimers.push(
-      setTimeout(() => {
-        setStageState(3, "verified");
-        setStageState(4, "active");
-        if (els.progressBar) els.progressBar.style.width = "88%";
-        updateTelemetryStream("[LOLBINS]", "De-obfuscating script cradles & Base64 payloads...");
-      }, 1450)
-    );
-
-    stageChoreographyTimers.push(
-      setTimeout(() => {
-        setStageState(4, "verified");
-        choreographyFinished = true;
-        if (pendingScanDone) {
-          const s = pendingScanSummary;
-          const e = pendingScanError;
-          pendingScanSummary = null;
-          pendingScanDone = false;
-          pendingScanError = "";
-          finalizeScan(s, e);
-        }
-      }, 1850)
-    );
+    // Stage pills advance only when the backend emits real
+    // pipeline-stage events (see onProgress). No timers: a deep sweep
+    // legitimately runs for minutes, and a fake 88% bar reads as hung.
+    choreographyFinished = true;
   }
 
   function onProgress(payload) {
     if (!payload) return;
-    cacheEls();
+    // Events arrive many times per second during a deep sweep; re-caching
+    // ~30 element lookups per event is wasted work on the UI thread.
+    if (!els.startBtn) cacheEls();
 
     if (typeof payload.count === "number") {
       liveScannedCount = Math.max(liveScannedCount, payload.count);
@@ -1083,7 +1054,7 @@
     }
 
     if (payload.stage === "pipeline-stage") {
-      if (typeof payload.pipeline_stage === "number" && choreographyFinished) {
+      if (typeof payload.pipeline_stage === "number") {
         setStageState(payload.pipeline_stage, payload.state);
       }
     } else if (payload.stage === "telemetry") {
@@ -1097,30 +1068,13 @@
       updateTelemetryStream(`[${(payload.source || "PERSISTENCE").toUpperCase()}]`, payload.location || payload.name || "");
     }
 
-    const stageWidths = {
-      registry: "20%",
-      startup: "35%",
-      tasks: "48%",
-      services: "60%",
-      "process-scan": "72%",
-      "ransom-detect": "82%",
-      "heuristic-sweep": "92%",
-      done: "100%",
-    };
-
-    if (payload.stage && stageWidths[payload.stage] && els.progressBar && choreographyFinished) {
-      els.progressBar.style.width = stageWidths[payload.stage];
-      syncCatState("scanning", parseInt(stageWidths[payload.stage], 10));
-    }
+    // No percentage is derived from stage names: stages are not a
+    // measurable fraction of a deep sweep. The bar stays indeterminate
+    // (already set in startScanUi) and the counters above carry the
+    // real, backend-reported progress.
   }
 
   function onScanDone(summary, errorText) {
-    if (!choreographyFinished) {
-      pendingScanSummary = summary || null;
-      pendingScanError = errorText || "";
-      pendingScanDone = true;
-      return;
-    }
     finalizeScan(summary, errorText);
   }
 
@@ -1138,7 +1092,10 @@
       els.cancelScanBtn.classList.add("hidden");
       els.cancelScanBtn.disabled = false;
     }
-    if (els.progressBar) els.progressBar.style.width = "100%";
+    if (els.progressBar) {
+      els.progressBar.classList.remove("is-indeterminate");
+      els.progressBar.style.width = "100%";
+    }
 
     if (!summary) {
       setStageState(1, "idle");

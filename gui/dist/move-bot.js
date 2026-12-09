@@ -161,7 +161,10 @@
     const oculusText = document.getElementById("mb-oculus-text");
     const conduitVisual = document.getElementById("mb-transfer-visual");
     if (sensorStage) {
-      sensorStage.classList.remove("is-verifying", "is-cleaning", "is-done");
+      // Fully reset first: leftover is-complete/is-done from a previous
+      // move (or is-scanning from a scan) must never leak into the next
+      // operation's animation.
+      sensorStage.classList.remove("is-transferring", "is-verifying", "is-cleaning", "is-done", "is-complete", "is-scanning");
       if (state === "verifying") sensorStage.classList.add("is-transferring", "is-verifying");
       else if (state === "cleaning") sensorStage.classList.add("is-transferring", "is-cleaning");
       else if (state === "done") {
@@ -438,7 +441,7 @@
     const sensorStage = document.getElementById("sm-sensor-stage");
     const conduitStatus = document.getElementById("sm-conduit-status");
     if (sensorStage) {
-      sensorStage.classList.remove("is-complete", "is-scanning");
+      sensorStage.classList.remove("is-complete", "is-scanning", "is-done", "is-verifying", "is-cleaning");
       sensorStage.classList.add("is-transferring");
     }
     const targetTitle = document.getElementById("sm-target-drive-title");
@@ -669,7 +672,7 @@
     show("mb-error-body");
     const sensorStage = document.getElementById("sm-sensor-stage");
     const conduitStatus = document.getElementById("sm-conduit-status");
-    if (sensorStage) sensorStage.classList.remove("is-transferring");
+    if (sensorStage) sensorStage.classList.remove("is-transferring", "is-verifying", "is-cleaning");
     if (conduitStatus) conduitStatus.textContent = "CONDUIT ABORTED: SAFE ROLLBACK";
     const copyFailed = failure.phase === "copy";
     const headline = copyFailed

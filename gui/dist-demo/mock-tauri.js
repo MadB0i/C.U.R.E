@@ -3084,6 +3084,50 @@
               }
             ]);
           }
+          case "storage_remove_leftover": {
+            window.__CURE_LAST_REMOVED = args && args.path;
+            return delay(150).then(function () {
+              return "Removed (sample data): " + (args && args.path);
+            });
+          }
+          case "storage_pick_folder":
+            return Promise.resolve((args && args.initialDir) || null);
+          case "drop_test_leftover":
+            return Promise.resolve(
+              "C:\\Users\\bob\\AppData\\Local\\OldUninstalledGame_Leftover_Test",
+            );
+          case "open_custom_rules_folder":
+            return Promise.resolve(
+              "C:\\Users\\bob\\AppData\\Local\\CURE\\rules",
+            );
+          case "stop_agent_pids": {
+            if (!args || args.confirmed !== true) {
+              return Promise.reject(
+                new Error(
+                  "Explicit operator confirmation is required before terminating agent processes.",
+                ),
+              );
+            }
+            return delay(120).then(function () {
+              return (args.pids || []).length;
+            });
+          }
+          case "storage_validate_root": {
+            const p = String((args && args.path) || "").trim();
+            if (!p) return Promise.reject(new Error("Type a folder path."));
+            const label =
+              p.split(/[\\/]/).filter(Boolean).pop() || p;
+            return Promise.resolve({
+              label: label,
+              path: p,
+              exists: true,
+              is_drive: false,
+              total_bytes: null,
+              free_bytes: null,
+              volume_label: null,
+              selectable: true,
+            });
+          }
           case "storage_scan":
             if (window.__CURE_MOCK_STORAGE_ERROR)
               return Promise.reject(

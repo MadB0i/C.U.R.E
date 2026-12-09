@@ -3350,15 +3350,17 @@ async fn storage_scan(
         });
         (result, options.depth)
     });
-    let (scan, _depth) = tauri::async_runtime::spawn_blocking(move || worker.join())
-        .await
+    let joined = tauri::async_runtime::spawn_blocking(move || worker.join()).await;
+    // Reset the running flag on EVERY path. Previously a join/panic error
+    // returned early with `running` still true, so every later storage
+    // scan failed with "already running" for the rest of the session.
+    state.running.store(false, Ordering::SeqCst);
+    if let Ok(mut slot) = state.cancel.lock() {
+        *slot = None;
+    }
+    let (scan, _depth) = joined
         .map_err(|_| "the storage worker thread could not be joined".to_string())?
         .map_err(|_| "the storage worker thread panicked".to_string())?;
-    state.running.store(false, Ordering::SeqCst);
-    *state
-        .cancel
-        .lock()
-        .map_err(|_| "storage state is poisoned".to_string())? = None;
     let dto = storage_scan_dto(&scan);
     *state
         .last_scan
