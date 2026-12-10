@@ -1661,10 +1661,16 @@
     }
     setPill("scanning", "Collecting evidence");
     if (scanOrigin === "overview") renderOverviewLive();
-    if (window.CureVirusRescueClean && window.CureVirusRescueClean.startScan) {
-      window.CureVirusRescueClean.startScan();
-    }
-    window.CureSweep.start();
+    // Decorative start hooks must never abort the lifecycle: a throw here
+    // (outside the try below) would leave the UI in "scanning" forever.
+    try {
+      if (window.CureVirusRescueClean && window.CureVirusRescueClean.startScan) {
+        window.CureVirusRescueClean.startScan();
+      }
+    } catch (_) {}
+    try {
+      window.CureSweep.start();
+    } catch (_) {}
     try {
       const scanOpts =
         window.CureVirusRescueClean &&
@@ -1692,7 +1698,12 @@
           fmtDuration(scanDurationMs),
       );
       appendLog("done", summary.total + " entries processed — scan finished");
-      window.CureSweep.finish(summary);
+      // The sweep field is decoration: its failure must never skip
+      // setScanControls/renderRescueResult below (that stranded the UI
+      // in "Scanning..." forever when a canvas arc radius went negative).
+      try {
+        window.CureSweep.finish(summary);
+      } catch (_) {}
       renderResults(summary);
       setScanControls("done", summary);
       renderRescueResult(summary);
@@ -1705,7 +1716,9 @@
       // navigation is never overridden.)
     } catch (err) {
       clearInterval(elapsedTimer);
-      window.CureSweep.fail(String(err));
+      try {
+        window.CureSweep.fail(String(err));
+      } catch (_) {}
       document.getElementById("scan-retry").classList.remove("hidden");
       scanPhase = "failed";
       setPill("error", "Operation failed");
@@ -1718,7 +1731,9 @@
       // must never be presented as this run's elapsed time.
       scanDurationMs = Math.round(performance.now() - scanStartedAt);
       setScanControls("failed", null, String(err));
-      renderRescueResult(null, String(err));
+      try {
+        renderRescueResult(null, String(err));
+      } catch (_) {}
       // The failure is the current session state: never dress the previous
       // summary up as this operation's result.
       if (scanOrigin === "overview") renderOverview(null);

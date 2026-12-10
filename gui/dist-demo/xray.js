@@ -456,7 +456,7 @@
   function triggerShockwave(color) {
     if (!prefersMotion()) return;
     state.ripples.push({
-      r: geo.innerR + 4,
+      r: Math.max(0, geo.innerR + 4),
       maxR: geo.outerR + 32,
       color: color || "#a78bfa",
       alpha: 0.95,
@@ -662,9 +662,9 @@
         const ripple = state.ripples[rp];
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, ripple.r, 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(0, ripple.r || 0), 0, Math.PI * 2);
         ctx.strokeStyle = ripple.color;
-        ctx.globalAlpha = Math.max(0, ripple.alpha);
+        ctx.globalAlpha = Math.min(1, Math.max(0, ripple.alpha || 0));
         ctx.lineWidth = 2.0;
         ctx.shadowColor = ripple.color;
         ctx.shadowBlur = 12;
@@ -883,8 +883,13 @@
 
   /* ---------- Animation loop ------------------------------------------- */
   function frame(now) {
-    const dt = Math.min(0.1, (now - lastTime) / 1000);
-    lastTime = now;
+    // dt must never go negative: rAF timestamps can precede the
+    // performance.now() sampled when the loop (re)starts, and a negative
+    // dt shrinks ripple radii below zero, making ctx.arc() throw
+    // IndexSizeError inside draw() — which used to abort scan completion.
+    const ts = typeof now === "number" ? now : performance.now();
+    const dt = Math.min(0.1, Math.max(0, (ts - lastTime) / 1000));
+    lastTime = ts;
 
     if (prefersMotion()) {
       state.ambientAngle = (state.ambientAngle + dt * 0.24) % (Math.PI * 2);

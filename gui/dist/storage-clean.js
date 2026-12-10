@@ -270,6 +270,8 @@
     const startTime = Date.now();
     let liveFilesSeen = 0;
     let liveBytesSeen = 0;
+    let lastProgressAt = Date.now();
+    let lastRootLabel = "";
     const timerText = document.getElementById("sm-timer-text");
     const timerDot = document.getElementById("sm-timer-dot");
     const countFiles = document.getElementById("sm-count-files");
@@ -302,6 +304,8 @@
           if (!state.isScanning) return;
           const p = evt.payload;
           if (!p) return;
+          lastProgressAt = Date.now();
+          if (p.root_label) lastRootLabel = p.root_label;
           if (p.current_path && scannerFilepath) {
             scannerFilepath.textContent = p.current_path;
             scannerFilepath.title = p.current_path;
@@ -329,6 +333,23 @@
     // regardless of the engine made deep scans look stuck. The bar
     // stays indeterminate and the phase ticker only repeats what the
     // last real progress event reported.
+    //
+    // Heartbeat only (no fake numbers): some roots report nothing for
+    // minutes while still being walked. If no event arrives for 8s, say
+    // so honestly instead of leaving a frozen counter on screen.
+    const heartbeatInterval = setInterval(function () {
+      if (!state.isScanning) {
+        clearInterval(heartbeatInterval);
+        return;
+      }
+      const silentSec = Math.round((Date.now() - lastProgressAt) / 1000);
+      if (silentSec >= 8 && els.phaseTicker) {
+        els.phaseTicker.textContent =
+          "Still scanning" +
+          (lastRootLabel ? " (" + lastRootLabel + ")" : "") +
+          " — no new files reported for " + silentSec + "s…";
+      }
+    }, 2000);
 
     let scan = null;
     try {
@@ -397,6 +418,7 @@
         unlistenProgress();
       }
       clearInterval(timerInterval);
+      clearInterval(heartbeatInterval);
       if (sensorStage) sensorStage.classList.remove("is-scanning");
       if (els.scanBtn) els.scanBtn.disabled = false;
       if (els.cancelBtn) {
