@@ -57,9 +57,9 @@ Most modern viruses and trojans don't look like `.exe` files anymore. Modern att
 - **Credential Protection:** Automatically masks sensitive API keys, session tokens, and secrets from reports and displays.
 
 ### 3. 💾 Storage & Move Rescue (`#cleanup-view`)
-- **Quick & Deep + Duplicates Discovery:** Uncovers the true largest space consumers (`.codex`, `.android`, `.gradle`, `.cargo`, large hidden/system caches) plus byte-identical **SHA-256 duplicate groups** with bounded, reparse-safe walks.
+- **Quick & Deep + Duplicates Discovery:** Uncovers the largest space consumers (`.codex`, `.android`, `.gradle`, `.cargo`, large hidden/system caches) plus byte-identical **SHA-256 duplicate groups** with bounded, reparse-safe walks. Quick scan is time-budgeted — folders it could not finish are marked **PARTIAL** (their size is a lower bound) and locations it never reached are listed in the coverage strip; run **Deep** (or a row's **Deep scan** button) for exact totals.
 - **Uninstalled App Leftovers:** Detects and flags orphaned folders left behind by uninstalled applications.
-- **Sentinel Oculus Bit-for-Bit Relocation:** Safely moves heavy directories between drives with bit-for-bit SHA-256 verification and automatic NTFS junction redirection. **Zero data loss guaranteed.**
+- **Sentinel Oculus Bit-for-Bit Relocation:** Safely moves heavy directories between drives with bit-for-bit SHA-256 verification before anything is removed. After verified cleanup an NTFS junction is left at the original path so existing shortcuts and hardcoded paths keep working (Windows Known Folder and environment-variable redirects are also applied/reverted where the platform uses them). **Zero data loss guaranteed** by the parity gates.
 
 ---
 
@@ -119,13 +119,20 @@ cargo run --release --manifest-path gui/src-tauri/Cargo.toml
 
 # 3. Or run the CLI Companion
 cargo run --release -p cure_cli -- scan
+
+# 4. Build the portable desktop exe (single file, frontend embedded)
+cargo build --release --manifest-path gui/src-tauri/Cargo.toml
+# -> gui/src-tauri/target/release/cure-gui.exe
+
+# 5. Full release bundle (all binaries, private paths remapped)
+./tools/build-release.ps1
 ```
 
 ---
 
 ## 🧪 Comprehensive Verification Suite
 
-C.U.R.E is backed by **680+ automated unit, integration, and sealed-sandbox tests** (`686` passing across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in):
+C.U.R.E is backed by **680+ automated unit, integration, and sealed-sandbox tests** (`692` listed across workspace + Tauri GUI crate, with `4` live/interactive desktop probes opt-in/ignored by default):
 
 ```powershell
 # Run all workspace & GUI tests
@@ -149,6 +156,31 @@ python testing/native/sandbox-malware-test.py
 3. **Move, Never Delete:** Threats go to quarantine with full 1-click restore.
 4. **Honesty Over Comfort:** Inaccessible files show as `INCOMPLETE`, never fake "Clean".
 5. **Mask Secrets:** API keys and credentials are never stored, logged, or displayed unmasked.
+
+---
+
+## ⚠️ Honest limitations
+
+- **Quick storage scan is a lower bound.** It runs on a time budget: folders it
+  could not finish are marked `PARTIAL` (real size is larger) and locations it
+  never reached are named in the coverage strip. Use **Deep** for exact totals.
+- **Deep virus sweep is bounded** (500,000 files / 180 s). When a profile is
+  bigger than that, coverage says `Partial — file/time limit reached`; it
+  never dresses a truncated sweep up as clean.
+- **Standard-user scans are incomplete by design.** Some surfaces (e.g. the
+  machine-wide Scheduled Tasks directory) need elevation; without it they
+  report Access Denied / INCOMPLETE rather than a fake zero. Re-run elevated
+  for complete visibility.
+- **Move rollback reverts configuration, not files.** Undoing a relocation
+  points Known Folders / environment variables back at the original path;
+  the moved files themselves stay at the destination (move them back from
+  Storage & Move if you want the bytes back on C:).
+- **Not an antivirus replacement.** C.U.R.E is a local inspection and rescue
+  tool: it surfaces evidence for review and quarantines only on your explicit
+  click. Keep real-time AV enabled.
+- **Unsigned binaries.** Windows SmartScreen says "Windows protected your PC"
+  on first run — click **More info → Run anyway** (verify the SHA-256 from the
+  release page first).
 
 ---
 

@@ -100,16 +100,33 @@ fn full_lifecycle_copy_verify_cleanup_on_disposable_volume() {
     };
     assert!(reconcile_transaction_record(&record).contains("both still present"));
 
-    // 5. Approved cleanup: parity gate passes, source is deleted, nonce burned.
+    // 5. Approved cleanup: parity gate passes, source bytes are deleted and
+    //    a junction is left at the source path (Windows), nonce burned.
     let receipt2 =
         execute_source_cleanup("e2e_cache", &source, &target, &token, Some(&nonce)).unwrap();
+    #[cfg(windows)]
+    assert!(
+        source.exists(),
+        "approved cleanup leaves a junction at the source path"
+    );
+    #[cfg(not(windows))]
     assert!(!source.exists(), "approved cleanup deletes the source");
     assert!(target.join("registry").join("index.toml").exists());
     assert!(receipt2.cleanup_status.contains("freed"));
 
     // 6. Replay of the same nonce must be refused even in the same process.
     //    Recreate the source so the attempt reaches the consumption gate
-    //    (with the source gone, the NotFound gate fires first).
+    //    (with the source gone, the NotFound gate fires first). On Windows
+    //    the cleanup left a junction at the source path; remove the link
+    //    itself first so the recreated source is a real directory again
+    //    (writing through the junction would silently write the target).
+    #[cfg(windows)]
+    {
+        let md = fs::symlink_metadata(&source).unwrap();
+        if cure_core::storage::fsx::is_reparse_point(&md) {
+            fs::remove_dir(&source).unwrap();
+        }
+    }
     write_file(&source.join("registry").join("index.toml"), b"index-v2");
     write_file(
         &source.join("registry").join("cache").join("a.crate"),

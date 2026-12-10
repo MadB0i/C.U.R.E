@@ -394,6 +394,10 @@
   color: #ffffff;
 }
 
+.nav-item[aria-current="true"] span {
+  color: #ffffff;
+}
+
 .vr-scope-bar {
   background: transparent;
   border: none;

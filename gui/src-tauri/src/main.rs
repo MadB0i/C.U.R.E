@@ -6219,6 +6219,58 @@ mod end_process_target_tests {
     }
 
     #[test]
+    fn every_frontend_asset_is_in_the_embedded_dist_list() {
+        // frontendDist is an explicit file list. A stylesheet/script linked
+        // from index.html but missing from that list silently ships a
+        // broken exe (the premium-clean.css miss). Guard the list against
+        // the page's own references so a new asset cannot be forgotten.
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let html = std::fs::read_to_string(manifest_dir.join("../dist/index.html"))
+            .expect("dist/index.html must be readable from the gui crate");
+        let conf_text = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))
+            .expect("tauri.conf.json must be readable");
+        let conf: serde_json::Value =
+            serde_json::from_str(&conf_text).expect("tauri.conf.json must parse");
+        let dist_list: Vec<&str> = conf["build"]["frontendDist"]
+            .as_array()
+            .expect("frontendDist must be an array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+
+        assert!(
+            !html.contains("mock-tauri.js"),
+            "the dev mock harness must never be referenced by the shipped index.html"
+        );
+
+        let mut missing: Vec<String> = Vec::new();
+        for attr in ["src=\"", "href=\""] {
+            for part in html.split(attr).skip(1) {
+                let Some(end) = part.find('"') else { continue };
+                let asset = &part[..end];
+                if asset.starts_with("http")
+                    || asset.starts_with("data:")
+                    || asset.starts_with('#')
+                    || asset.starts_with("mailto:")
+                {
+                    continue;
+                }
+                if asset.ends_with(".css") || asset.ends_with(".js") {
+                    let expected = format!("../dist/{asset}");
+                    if !dist_list.iter().any(|listed| *listed == expected) {
+                        missing.push(asset.to_string());
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "assets linked from index.html but missing from frontendDist \
+             (add them to tauri.conf.json build.frontendDist): {missing:?}"
+        );
+    }
+
+    #[test]
     fn stale_start_time_is_rejected() {
         let live = live_process("codex.exe", Some(1_700_000_000));
         // The live start time is the anchor: a renderer snapshot recorded

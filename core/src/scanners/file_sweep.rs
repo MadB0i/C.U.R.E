@@ -74,8 +74,12 @@ impl SweepOptions {
                 include_hidden_dirs: true,
                 scan_ads: true,
                 max_depth: 24,
-                max_files: 250_000,
-                max_duration_ms: 120_000,
+                // Raised from 250k/120s: a real user profile truncated at
+                // 250k files, leaving most of AppData unscanned (reported
+                // honestly as Partial; a bigger budget covers typical
+                // profiles outright and the duration cap still bounds it).
+                max_files: 500_000,
+                max_duration_ms: 180_000,
                 rules_dir: None,
             },
         }

@@ -820,6 +820,24 @@
         actions.appendChild(moveBtn);
       }
 
+      if (item.isFolder) {
+        const deepBtn = document.createElement("button");
+        deepBtn.className = "sm-btn-move sm-btn-deep";
+        deepBtn.type = "button";
+        deepBtn.innerHTML = `
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="21" y1="21" x2="16.5" y2="16.5"></line>
+          </svg>
+          <span>Deep scan</span>
+        `;
+        deepBtn.title = "Run a deep scan of just this folder for its true size";
+        deepBtn.addEventListener("click", function () {
+          deepScanFolder(item.path);
+        });
+        actions.appendChild(deepBtn);
+      }
+
       const delBtn = document.createElement("button");
       delBtn.className = "sm-btn-delete";
       delBtn.type = "button";
@@ -859,6 +877,24 @@
     }
   }
 
+  // Deep-scan just this folder: quick catalogue numbers can be partial
+  // (time-budgeted roots), so give the operator a one-click way to get
+  // the true size of a single folder without a whole-drive deep scan.
+  function deepScanFolder(path) {
+    if (!path || state.isScanning) return;
+    state.customFolder = path;
+    if (els.customRootText) {
+      els.customRootText.textContent = path;
+      els.customRootText.title = path;
+    }
+    if (els.customRootChip) els.customRootChip.classList.remove("hidden");
+    setDepthMode("deep");
+    updateScanTargetButton();
+    const optionsRow = document.getElementById("sm-options-row");
+    if (optionsRow) optionsRow.scrollIntoView();
+    startDriveScan();
+  }
+
   // Delete uses an inline two-step confirm on the row itself (no native
   // window.confirm dialog) and its own status: while a delete runs the
   // sensor stage shows the cleaning state, never the move/transfer
@@ -882,6 +918,12 @@
             bytesMap[key] = item.bytes || 0;
             window.CureMoveBot.start([key], { bytesMap: bytesMap });
           }
+        });
+      }
+      const deepBtn = actionsEl.querySelector(".sm-btn-deep");
+      if (deepBtn) {
+        deepBtn.addEventListener("click", function () {
+          deepScanFolder(item.path);
         });
       }
       if (delBtn) {

@@ -110,26 +110,40 @@ pub fn roots_with_report(depth: ScanDepth, extra: &[PathBuf]) -> (Vec<ScanRoot>,
     if !profile.as_os_str().is_empty() {
         // 1. Dynamic discovery of top-level dot-directories under %USERPROFILE%
         // E.g. .codex, .gradle, .android, .cache, .rustup, .lmstudio, .vscode, .cargo, .gemini, .npm, etc.
+        // Sorted by name: read_dir order is filesystem-dependent, and the
+        // order decides which roots a time-budgeted quick scan reaches
+        // before it stops. Stable order keeps runs comparable.
         if let Ok(readers) = std::fs::read_dir(&profile) {
-            for entry in readers.flatten() {
-                let p = entry.path();
-                if p.is_dir() && !fsx_is_link(&p) {
-                    if let Some(name) = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|s| s.to_string())
-                    {
-                        if name.starts_with('.') && name.len() > 1 {
-                            push(
-                                &mut roots,
-                                &mut seen,
-                                p,
-                                StorageClass::DevCache,
-                                &format!("Developer cache ({name})"),
-                            );
-                        }
-                    }
-                }
+            let mut dot_dirs: Vec<PathBuf> = readers
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && !fsx_is_link(p)
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|name| name.starts_with('.') && name.len() > 1)
+                })
+                .collect();
+            dot_dirs.sort_by(|a, b| {
+                a.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .cmp(b.file_name().and_then(|n| n.to_str()).unwrap_or_default())
+            });
+            for p in dot_dirs {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                push(
+                    &mut roots,
+                    &mut seen,
+                    p,
+                    StorageClass::DevCache,
+                    &format!("Developer cache ({name})"),
+                );
             }
         }
         // 2. Known dev cache directory names in profile root (including non-dot names like node_modules)

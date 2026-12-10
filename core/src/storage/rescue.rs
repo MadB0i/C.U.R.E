@@ -2755,14 +2755,24 @@ pub fn execute_source_cleanup(
     // Perform safe deletion of source tree (recursively clearing read-only attributes)
     let (_bytes_freed, _locked_files) = resilient_remove_dir_all(source_path);
 
-    // For developer toolchains, establish an NTFS Directory Junction so developer tools
-    // and AI coding agents targeting the original location continue working seamlessly.
+    // Leave an NTFS Directory Junction at the original location so anything
+    // still addressing the old path (hardcoded tool paths, shortcuts, shell
+    // folders reached by absolute path) keeps working against the copy on
+    // the target drive. This applies to every folder candidate, not only
+    // the developer caches that historically needed it: known-folder and
+    // env-var redirects cover shell/tool lookups, the junction covers the
+    // absolute paths those redirects do not rewrite. Roots (no file name)
+    // and system-tree sources are never junctioned.
     #[cfg(windows)]
-    if candidate_id == "codex_cache"
-        || candidate_id == "android_cache"
-        || candidate_id == "rustup_cache"
     {
-        if !source_path.exists() {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let src_norm = source_path.to_string_lossy().to_ascii_lowercase();
+        let in_system_dir = src_norm.starts_with(&system_root.to_ascii_lowercase());
+        let force_junction_candidate = matches!(
+            candidate_id,
+            "codex_cache" | "android_cache" | "rustup_cache"
+        );
+        if !source_path.exists() && source_path.file_name().is_some() && !in_system_dir {
             let junction_ok = mklink_junction(target_path, source_path);
             if junction_ok {
                 crate::operator::journal::audit_log(
@@ -2778,7 +2788,7 @@ pub fn execute_source_cleanup(
                     None,
                 );
             }
-        } else {
+        } else if force_junction_candidate {
             // Source directory still exists because of locked files (e.g. .guard file held by active IDE).
             // Establish junctions for major subdirectories that were cleared (e.g. visualizations, cache, sessions)
             // so active tools immediately write to the target destination on D: drive!
@@ -3443,6 +3453,27 @@ mod tests {
             Some(&valid_nonce),
         )
         .unwrap();
+        // Cleanup leaves a junction at the source so absolute paths keep
+        // resolving to the verified copy on the destination.
+        #[cfg(windows)]
+        {
+            assert!(src_sub.exists(), "source should remain as a junction");
+            let md = fs::symlink_metadata(&src_sub).unwrap();
+            assert!(
+                fsx::is_reparse_point(&md),
+                "source should be a junction (reparse point)"
+            );
+            assert_eq!(
+                fs::read(src_sub.join("temp.txt")).unwrap(),
+                b"to be deleted",
+                "reading through the junction must reach the destination copy"
+            );
+            // Remove the junction itself (not its target) to rebuild a real
+            // source directory for the replay step below.
+            fs::remove_dir(&src_sub).unwrap();
+            assert!(!src_sub.exists());
+        }
+        #[cfg(not(windows))]
         assert!(!src_sub.exists());
         assert_eq!(receipt.candidate_id, "downloads");
 
@@ -3541,6 +3572,19 @@ mod tests {
         )
         .unwrap();
 
+        // Cleanup leaves a junction at the source (Windows) so the old
+        // absolute path keeps resolving to the destination copy.
+        #[cfg(windows)]
+        {
+            assert!(src_sub.exists());
+            let md = fs::symlink_metadata(&src_sub).unwrap();
+            assert!(fsx::is_reparse_point(&md));
+            assert_eq!(
+                fs::read(src_sub.join("sample.txt")).unwrap(),
+                b"source payload"
+            );
+        }
+        #[cfg(not(windows))]
         assert!(!src_sub.exists());
         assert_eq!(receipt.candidate_id, "downloads");
     }

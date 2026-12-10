@@ -247,6 +247,16 @@ pub fn walk_root(req: WalkRequest<'_>, sink: &mut WalkSink, progress: ProgressFn
             entries_seen += 1;
             if entries_seen > limits.max_entries {
                 stats.outcome.hit_entry_limit = true;
+                subtree_incomplete = true;
+                break;
+            }
+            // Same per-entry deadline as the parallel walker: a single
+            // huge directory must not be able to blow the time budget.
+            if entries_seen.is_multiple_of(1024)
+                && started.elapsed().as_millis() as u64 > limits.max_duration_ms
+            {
+                stats.outcome.hit_time_limit = true;
+                subtree_incomplete = true;
                 break;
             }
 
@@ -468,6 +478,18 @@ pub fn walk_root_parallel(
     let latest_progress: Mutex<Option<ScanProgress>> = Mutex::new(None);
     let finished_workers = AtomicUsize::new(0);
 
+    // Panic-safe finish accounting: the progress pump below waits for
+    // every worker to report finished. If a worker panicked without
+    // incrementing (the old manual increment at loop end was skipped by
+    // unwinding), the pump would spin forever and the scan would hang.
+    // The guard increments on drop — normal exit or unwind alike.
+    struct FinishGuard<'a>(&'a AtomicUsize);
+    impl Drop for FinishGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Release);
+        }
+    }
+
     let num_workers = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 4))
         .unwrap_or(2);
@@ -475,6 +497,7 @@ pub fn walk_root_parallel(
     std::thread::scope(|scope| {
         for _ in 0..num_workers {
             scope.spawn(|| {
+                let _finish_guard = FinishGuard(&finished_workers);
                 let mut local_files = Vec::new();
                 let mut local_folders = Vec::new();
                 let mut local_failures = Vec::new();
@@ -542,12 +565,41 @@ pub fn walk_root_parallel(
                     }
                     dirs_seen.fetch_add(1, Ordering::Relaxed);
 
+                    // Report the directory being entered immediately
+                    // (throttled like file events): a directory with a
+                    // very large entry list otherwise leaves the UI
+                    // showing the previous path for minutes.
+                    {
+                        let should_emit = last_emit
+                            .try_lock()
+                            .is_ok_and(|g| g.elapsed().as_millis() >= 120);
+                        if should_emit {
+                            if let Ok(mut g) = last_emit.try_lock() {
+                                *g = Instant::now();
+                            }
+                            if let Ok(mut slot) = latest_progress.try_lock() {
+                                *slot = Some(ScanProgress {
+                                    scan_id: scan_id.to_string(),
+                                    phase: "walking".to_string(),
+                                    root_label: root_label.to_string(),
+                                    current_path: dir.to_string_lossy().to_string(),
+                                    dirs_seen: dirs_seen.load(Ordering::Relaxed),
+                                    files_seen: files_seen.load(Ordering::Relaxed),
+                                    bytes_seen: bytes_logical.load(Ordering::Relaxed),
+                                    elapsed_ms: started.elapsed().as_millis() as u64,
+                                    eta_ms: None,
+                                });
+                            }
+                        }
+                    }
+
                     let mut subtree_files: u64 = 0;
                     let mut subtree_logical: u64 = 0;
                     let mut subtree_allocated: u64 = 0;
                     let mut subtree_dirs: u64 = 0;
                     let mut subtree_incomplete = false;
                     let mut child_dirs: Vec<(PathBuf, usize)> = Vec::new();
+                    let mut dir_entries: u64 = 0;
 
                     for entry in readers {
                         if cancel.load(Ordering::Relaxed) {
@@ -555,6 +607,19 @@ pub fn walk_root_parallel(
                         }
                         if entries_seen.fetch_add(1, Ordering::Relaxed) >= limits.max_entries {
                             hit_entries.store(true, Ordering::Relaxed);
+                            subtree_incomplete = true;
+                            break;
+                        }
+                        // Per-entry deadline: checking only at directory
+                        // boundaries lets one huge directory blow the
+                        // whole time budget (observed: minutes of silence
+                        // on a single root). Cheap counter, checked rarely.
+                        dir_entries += 1;
+                        if dir_entries.is_multiple_of(1024)
+                            && started.elapsed().as_millis() as u64 > limits.max_duration_ms
+                        {
+                            hit_time.store(true, Ordering::Relaxed);
+                            subtree_incomplete = true;
                             break;
                         }
 
@@ -705,7 +770,7 @@ pub fn walk_root_parallel(
                     active_workers.fetch_sub(1, Ordering::SeqCst);
                 }
 
-                finished_workers.fetch_add(1, Ordering::Release);
+                // finished_workers is incremented by FinishGuard on drop.
                 if !local_files.is_empty() {
                     files_acc.lock().unwrap().extend(local_files);
                 }

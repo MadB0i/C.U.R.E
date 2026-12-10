@@ -443,6 +443,7 @@ def palette_and_assets():
         "index.html", "style.css", "operator.css", "xray.css", "investigate.css",
         "quarantine.css", "monitor.css", "storage-workstation.css", "detective.css",
         "agent.css", "storage-rescue.css", "clean-3tab.css", "cyber-cat.css",
+        "premium-clean.css",
         "app.js", "operator.js", "xray.js", "storage-workstation.js", "casefile.js",
         "detective.js", "agent-radar.js", "storage-rescue.js", "move-bot.js",
         "cyber-cat.js", "virus-rescue-clean.js", "storage-clean.js"
