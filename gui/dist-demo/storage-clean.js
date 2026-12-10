@@ -466,7 +466,20 @@
       const filesTxt = (cov.files_seen || 0).toLocaleString() + " files";
       const dirsTxt = (cov.dirs_seen || 0).toLocaleString() + " dirs";
       const mftTxt = cov.mft_usn_entries ? " · NTFS MFT/USN: " + cov.mft_usn_entries.toLocaleString() + " records" : "";
-      els.covSummary.textContent = `${mode} · ${filesTxt} across ${dirsTxt}${mftTxt}`;
+      // Roots the quick-scan time budget never reached are recorded in
+      // coverage.roots with a "not reached" reason. Name the count (and
+      // the first few labels) so a missing big folder reads as skipped,
+      // not as "small".
+      const skippedRoots = (Array.isArray(cov.roots) ? cov.roots : []).filter(
+        (r) => r && /not reached/i.test(r.reason || ""),
+      );
+      const skippedTxt = skippedRoots.length
+        ? " · " + skippedRoots.length + " location(s) not reached (quick time budget): " +
+          skippedRoots.slice(0, 4).map((r) => r.label || r.path).join(", ") +
+          (skippedRoots.length > 4 ? " +more" : "") +
+          " — run Deep scan for full numbers"
+        : "";
+      els.covSummary.textContent = `${mode} · ${filesTxt} across ${dirsTxt}${mftTxt}${skippedTxt}`;
     }
 
     if (els.covMeta) {
@@ -614,6 +627,7 @@
       items.push({
         isFolder: true,
         isHidden: isDotOrHiddenPath(f.path, false),
+        incomplete: !!f.incomplete,
         id: f.id || f.path,
         path: f.path,
         name: f.name || f.path.split(/[\\/]/).pop(),
@@ -643,6 +657,7 @@
         hiddenPoolMap.set(norm(f.path), {
           isFolder: true,
           isHidden: true,
+          incomplete: !!f.incomplete,
           id: f.id || f.path,
           path: f.path,
           name: f.name || f.path.split(/[\\/]/).pop(),
@@ -729,6 +744,15 @@
         hiddenBadge.className = "sm-badge-type sm-badge-hidden";
         hiddenBadge.textContent = "HIDDEN";
         left.appendChild(hiddenBadge);
+      }
+
+      if (item.incomplete) {
+        const partialBadge = document.createElement("span");
+        partialBadge.className = "sm-badge-type sm-badge-partial";
+        partialBadge.textContent = "PARTIAL";
+        partialBadge.title =
+          "This size is a lower bound — the scan stopped early inside this folder, so the real size is larger.";
+        left.appendChild(partialBadge);
       }
 
       const meta = document.createElement("div");

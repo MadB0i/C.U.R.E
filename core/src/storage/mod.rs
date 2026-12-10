@@ -161,6 +161,27 @@ pub fn scan(
             && started_at.elapsed().as_millis() > 10_000
         {
             limited.get_or_insert("time limit reached");
+            // Record every skipped root instead of dropping it silently:
+            // a location that was never reached must be visible in the
+            // coverage report as skipped, not absent (absent reads as
+            // "nothing there", which would understate the disk).
+            for skipped in &roots[index..] {
+                let exists = std::fs::symlink_metadata(&skipped.path)
+                    .map(|md| md.is_dir() && !fsx::is_reparse_point(&md))
+                    .unwrap_or(false);
+                coverage.roots.push(RootCoverage {
+                    path: skipped.path.clone(),
+                    label: skipped.label.clone(),
+                    class: skipped.class,
+                    resolved: exists,
+                    reason: "not reached: quick-scan time budget exhausted".to_string(),
+                    files_seen: 0,
+                    dirs_seen: 0,
+                    bytes_logical: 0,
+                    bytes_allocated: 0,
+                    incomplete: true,
+                });
+            }
             break;
         }
 
@@ -208,6 +229,16 @@ pub fn scan(
             )
         };
         root_ms.push(root_started.elapsed().as_millis());
+
+        // A root stopped early (time/entry/depth limit) produced partial
+        // folder totals. Mark every folder from it incomplete so the UI
+        // can label those numbers partial instead of exact — a truncated
+        // walk once reported a 7.7 GiB cache as 968 MB with no marker.
+        if stats.outcome.limited() {
+            for folder in root_sink.folders.iter_mut() {
+                folder.incomplete = true;
+            }
+        }
 
         sink.files.append(&mut root_sink.files);
         sink.folders.append(&mut root_sink.folders);

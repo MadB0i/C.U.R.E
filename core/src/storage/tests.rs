@@ -1948,6 +1948,50 @@ fn headline_reports_a_floor_when_the_scan_was_incomplete() {
 }
 
 #[test]
+fn a_truncated_root_marks_its_folders_incomplete() {
+    // A root stopped by the entry limit produced partial folder totals.
+    // Every folder taken from it must be flagged incomplete so the UI can
+    // label those numbers partial instead of presenting them as exact
+    // (a time-truncated cache once read as a fraction of its real size).
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("fixture");
+    for i in 0..12 {
+        write(&base.join(format!("sub/f{i}.bin")), &filler(100, i as u8));
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let options = ScanOptions {
+        depth: catalog::ScanDepth::Deep,
+        extra_roots: vec![base.clone()],
+        find_duplicates: false,
+        find_abandoned: false,
+        use_catalogue: false,
+        walk_limits: walk::WalkLimits {
+            max_entries: 3,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let scan = super::scan(&options, &cancel, "truncated-test", &mut quiet_progress);
+    assert!(
+        !scan.folders.is_empty(),
+        "fixture must yield folder records"
+    );
+    assert!(
+        scan.folders.iter().all(|f| f.incomplete),
+        "every folder from a limited root must be marked incomplete: {:?}",
+        scan.folders
+            .iter()
+            .map(|f| (f.path.clone(), f.incomplete))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        scan.coverage.completeness().starts_with("Partial"),
+        "a limited scan must not claim completeness, got: {}",
+        scan.coverage.completeness()
+    );
+}
+
+#[test]
 fn reclaim_uses_allocated_size_not_apparent_size() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("sparse.bin");

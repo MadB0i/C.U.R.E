@@ -35,6 +35,7 @@ ci-artifacts/
 
 # Local agent configuration, not a product file.
 /.claude/
+/.zcode/
 
 # A development-only preview page for the companion's states. The release
 # audit refuses it in a candidate for the same reason.
